@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795108521483,
+  "lastUpdate": 1795464339660,
   "repoUrl": "https://github.com/VRamakrishna/cacti",
   "entries": {
     "Benchmark": [
@@ -1528,6 +1528,42 @@ window.BENCHMARK_DATA = {
             "range": "±2.24%",
             "unit": "ops/sec",
             "extra": "182 samples"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "VRamakrishna",
+            "username": "VRamakrishna",
+            "email": "vramakr2@in.ibm.com"
+          },
+          "committer": {
+            "name": "Rafael Belchior",
+            "username": "RafaelAPB",
+            "email": "RafaelAPB@users.noreply.github.com"
+          },
+          "id": "9195eccc0a1b81112107e3e5be325c85efb95b72",
+          "message": "build(deps): updated vulnerable decompress package\n\nAddresses critical dependabot alert #3745.\nReplaced \"decompress\" npm package with \"@xhmikosr/decompress@11.1.3\".\n\nSigned-off-by: VRamakrishna <vramakr2@in.ibm.com>",
+          "timestamp": "2026-08-06T12:59:22Z",
+          "url": "https://github.com/VRamakrishna/cacti/commit/9195eccc0a1b81112107e3e5be325c85efb95b72"
+        },
+        "date": 1795464337524,
+        "tool": "benchmarkjs",
+        "benches": [
+          {
+            "name": "cmd-api-server_HTTP_GET_getOpenApiSpecV1",
+            "value": 763,
+            "range": "±3.52%",
+            "unit": "ops/sec",
+            "extra": "176 samples"
+          },
+          {
+            "name": "cmd-api-server_gRPC_GetOpenApiSpecV1",
+            "value": 783,
+            "range": "±1.99%",
+            "unit": "ops/sec",
+            "extra": "180 samples"
           }
         ]
       }
