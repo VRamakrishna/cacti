@@ -268,7 +268,7 @@ To test the scenario where `network1` requests the value of the state (key) `Arc
 
 | Notes |
 |:------|
-| If you wish to enable end-to-end confidentiality for this data sharing session, add the `--e2e-confidentiality=true` switch to any of the above commands. For example: `./bin/fabric-cli interop --local-network=network1 --requesting-org=Org1MSP --e2e-confidentiality=true localhost:9083/network2/mychannel:simplestate:Read:Arcturus` |
+| If you wish to enable end-to-end confidentiality for this data sharing session, add the `--e2e-confidentiality=<mechanism>` switch to any of the above commands. (`<mechanism>` refers to the encryption mechanism you wish to use. For example: run `./bin/fabric-cli interop --local-network=network1 --requesting-org=Org1MSP --e2e-confidentiality=ecies localhost:9083/network2/mychannel:simplestate:Read:Arcturus` if you wish to use the ECIES encryption mechanism. (Replace `ecies` with `dbe` if you wish to use the DBE encryption mechanism.) (DBE requires [setting up DBE](../test-network/ledger-initialization.md#setting-up-dbe-optional) in the requesting network first.) |
 
 - Query the value of the requested state (key) `Arcturus` in `network1` using the following:
   ```bash
@@ -303,7 +303,7 @@ To test the scenario where `network2` requests the value of the state (key) `a` 
 
 | Notes |
 |:------|
-| If you wish to enable end-to-end confidentiality for this data sharing session, add the `--e2e-confidentiality=true` switch to any of the above commands. For example: `./bin/fabric-cli interop --local-network=network2 --requesting-org=Org1MSP --e2e-confidentiality=true localhost:9080/network1/mychannel:simplestate:Read:a` |
+| If you wish to enable end-to-end confidentiality for this data sharing session, add the `--e2e-confidentiality=<mechanism>` switch to any of the above commands. (`<mechanism>` refers to the encryption mechanism you wish to use. For example: run `./bin/fabric-cli interop --local-network=network2 --requesting-org=Org1MSP --e2e-confidentiality=ecies localhost:9080/network1/mychannel:simplestate:Read:a` if you wish to use the ECIES encryption mechanism. (Replace `ecies` with `dbe` if you wish to use the DBE encryption mechanism.) (DBE requires [setting up DBE](../test-network/ledger-initialization.md#setting-up-dbe-optional) in the requesting network first.) |
 
 - Query the value of the requested state (key) `a` in `network2` using the following:
   ```bash

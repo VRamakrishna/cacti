@@ -27,6 +27,8 @@ var common_state_pb = require('../common/state_pb.js');
 goog.object.extend(proto, common_state_pb);
 var common_events_pb = require('../common/events_pb.js');
 goog.object.extend(proto, common_events_pb);
+var common_crypto_pb = require('../common/crypto_pb.js');
+goog.object.extend(proto, common_crypto_pb);
 goog.exportSymbol('proto.networks.networks.DbName', null, global);
 goog.exportSymbol('proto.networks.networks.GetStateMessage', null, global);
 goog.exportSymbol('proto.networks.networks.NetworkAssetTransfer', null, global);
@@ -621,7 +623,8 @@ proto.networks.networks.NetworkQuery.toObject = function(includeInstance, msg) {
     requestorSignature: jspb.Message.getFieldWithDefault(msg, 6, ""),
     nonce: jspb.Message.getFieldWithDefault(msg, 7, ""),
     requestingOrg: jspb.Message.getFieldWithDefault(msg, 8, ""),
-    confidential: jspb.Message.getBooleanFieldWithDefault(msg, 9, false)
+    confidential: jspb.Message.getBooleanFieldWithDefault(msg, 9, false),
+    encryptioninfo: (f = msg.getEncryptioninfo()) && common_crypto_pb.EncryptionInfo.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -693,6 +696,11 @@ proto.networks.networks.NetworkQuery.deserializeBinaryFromReader = function(msg,
     case 9:
       var value = /** @type {boolean} */ (reader.readBool());
       msg.setConfidential(value);
+      break;
+    case 10:
+      var value = new common_crypto_pb.EncryptionInfo;
+      reader.readMessage(value,common_crypto_pb.EncryptionInfo.deserializeBinaryFromReader);
+      msg.setEncryptioninfo(value);
       break;
     default:
       reader.skipField();
@@ -784,6 +792,14 @@ proto.networks.networks.NetworkQuery.serializeBinaryToWriter = function(message,
     writer.writeBool(
       9,
       f
+    );
+  }
+  f = message.getEncryptioninfo();
+  if (f != null) {
+    writer.writeMessage(
+      10,
+      f,
+      common_crypto_pb.EncryptionInfo.serializeBinaryToWriter
     );
   }
 };
@@ -967,6 +983,43 @@ proto.networks.networks.NetworkQuery.prototype.getConfidential = function() {
  */
 proto.networks.networks.NetworkQuery.prototype.setConfidential = function(value) {
   return jspb.Message.setProto3BooleanField(this, 9, value);
+};
+
+
+/**
+ * optional common.crypto.EncryptionInfo encryptionInfo = 10;
+ * @return {?proto.common.crypto.EncryptionInfo}
+ */
+proto.networks.networks.NetworkQuery.prototype.getEncryptioninfo = function() {
+  return /** @type{?proto.common.crypto.EncryptionInfo} */ (
+    jspb.Message.getWrapperField(this, common_crypto_pb.EncryptionInfo, 10));
+};
+
+
+/**
+ * @param {?proto.common.crypto.EncryptionInfo|undefined} value
+ * @return {!proto.networks.networks.NetworkQuery} returns this
+*/
+proto.networks.networks.NetworkQuery.prototype.setEncryptioninfo = function(value) {
+  return jspb.Message.setWrapperField(this, 10, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.networks.networks.NetworkQuery} returns this
+ */
+proto.networks.networks.NetworkQuery.prototype.clearEncryptioninfo = function() {
+  return this.setEncryptioninfo(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.networks.networks.NetworkQuery.prototype.hasEncryptioninfo = function() {
+  return jspb.Message.getField(this, 10) != null;
 };
 
 

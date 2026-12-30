@@ -7,29 +7,30 @@
 import { system, filesystem } from "gluegun";
 
 const src = filesystem.path(__dirname, "..");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { version } = require("../package.json");
 
-const cli = async (cmd) =>
+// Each run starts the CLI from the TypeScript sources through ts-node, which takes a few seconds
+jest.setTimeout(60000);
+
+const cli = async (cmd: string) =>
   system.run("node " + filesystem.path(src, "bin", "fabric-cli") + ` ${cmd}`);
 
 test("outputs version", async () => {
   const output = await cli("--version");
-  expect(output).toContain("0.0.1");
+  expect(output).toContain(version);
 });
 
+// '-h' rather than '--help': '--help' is caught by the argv parser (yargs, via nconf) that
+// fabric-common sets up when loaded, which prints only its own options and exits
 test("outputs help", async () => {
-  const output = await cli("--help");
-  expect(output).toContain("0.0.1");
+  const output = await cli("-h");
+  expect(output).toContain(`fabric-cli/${version}`);
+  expect(output).toContain("interop");
 });
 
-test("generates file", async () => {
-  const output = await cli("generate foo");
-
-  expect(output).toContain("Generated file at models/foo-model.ts");
-  const foomodel = filesystem.read("models/foo-model.ts");
-
-  expect(foomodel).toContain(`module.exports = {`);
-  expect(foomodel).toContain(`name: 'foo'`);
-
-  // cleanup artifact
-  filesystem.remove("models");
+test("outputs help for an unknown command", async () => {
+  const output = await cli("no-such-command");
+  expect(output).toContain(`fabric-cli/${version}`);
+  expect(output).toContain("COMMANDS");
 });

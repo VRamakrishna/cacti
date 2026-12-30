@@ -16,6 +16,11 @@ import {
 } from "../../helpers/helpers";
 import logger from "../../helpers/logger";
 import {
+  e2eConfidentialityOptionDescription,
+  parseE2EConfidentiality,
+} from "../../helpers/e2e-confidentiality";
+import { EncryptionMechanism } from "@hyperledger-cacti/cacti-weaver-protos-js/common/crypto_pb";
+import {
   fabricHelper,
   getKeyAndCertForRemoteRequestbyUserName,
 } from "../../helpers/fabric-functions";
@@ -72,8 +77,7 @@ const command: GluegunCommand = {
           },
           {
             name: "--e2e-confidentiality",
-            description:
-              "Flag indicating whether or not the view contents are confidential end-to-end across networks (client-to-interop-module).",
+            description: e2eConfidentialityOptionDescription,
           },
         ],
         command,
@@ -84,6 +88,21 @@ const command: GluegunCommand = {
 
     if (array.length != 1) {
       print.error("Invalid input length.");
+      return;
+    }
+    let e2eConfidential: boolean;
+    try {
+      const e2e = parseE2EConfidentiality(options["e2e-confidentiality"]);
+      // DBE needs the requesting network's DBE key from its interop chaincode, which this command does not look up
+      if (e2e.mechanism === EncryptionMechanism.DBE) {
+        print.error(
+          "DBE end-to-end confidentiality is not supported by this command: use the 'interop' command instead",
+        );
+        return;
+      }
+      e2eConfidential = e2e.confidential;
+    } catch (error) {
+      print.error(error.message);
       return;
     }
     if (options.debug === "true") {
@@ -155,7 +174,7 @@ const command: GluegunCommand = {
           : "",
         "",
         options["requesting-org"] || "",
-        options["e2e-confidentiality"] === "true" ? true : false,
+        e2eConfidential,
       )
       .then((test) => {
         console.log("Result: ", test);

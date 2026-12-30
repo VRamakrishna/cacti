@@ -11,6 +11,7 @@ var networks_networks_pb = require('../networks/networks_pb.js');
 var common_ack_pb = require('../common/ack_pb.js');
 var common_state_pb = require('../common/state_pb.js');
 var common_events_pb = require('../common/events_pb.js');
+var common_crypto_pb = require('../common/crypto_pb.js');
 
 function serialize_common_ack_Ack(arg) {
   if (!(arg instanceof common_ack_pb.Ack)) {

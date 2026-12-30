@@ -8,6 +8,7 @@ import * as jspb from "google-protobuf";
 import * as common_ack_pb from "../common/ack_pb";
 import * as common_state_pb from "../common/state_pb";
 import * as common_events_pb from "../common/events_pb";
+import * as common_crypto_pb from "../common/crypto_pb";
 
 export class DbName extends jspb.Message { 
     getName(): string;
@@ -93,6 +94,11 @@ export class NetworkQuery extends jspb.Message {
     getConfidential(): boolean;
     setConfidential(value: boolean): NetworkQuery;
 
+    hasEncryptioninfo(): boolean;
+    clearEncryptioninfo(): void;
+    getEncryptioninfo(): common_crypto_pb.EncryptionInfo | undefined;
+    setEncryptioninfo(value?: common_crypto_pb.EncryptionInfo): NetworkQuery;
+
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): NetworkQuery.AsObject;
     static toObject(includeInstance: boolean, msg: NetworkQuery): NetworkQuery.AsObject;
@@ -114,6 +120,7 @@ export namespace NetworkQuery {
         nonce: string,
         requestingOrg: string,
         confidential: boolean,
+        encryptioninfo?: common_crypto_pb.EncryptionInfo.AsObject,
     }
 }
 

@@ -43,6 +43,7 @@ Prepare `fabric-cli` for configuration suitably as follows.
 - Create a `config.json` file by copying the `config.template.json` and setting (or adding or removing) suitable values:
     * For each network, the relay port and connection profile paths are specified using the keys `relayPort` and `connProfilePath` respectively.
         - Replace `<PATH-TO-WEAVER>` with the absolute path location of the `weaver` folder within your Cacti repository clone.
+        - Set `numOrgs` to the number of organizations the network was launched with (e.g., `2` if launched with 2 organizations). The default is `1`.
         - Otherwise, leave the default values unchanged.
 - Create a `chaincode.json` file by copying the `chaincode.json.template` and leaving the default values unchanged. This file specified the arguments of the transaction to be locally invoked after fetching a remote view.
 - Create a `.env` file by copying `.env.template` and setting the following parameter values:
@@ -82,14 +83,9 @@ Finally, to prepare both `network1` and `network2` for interoperation, run:
 ./bin/fabric-cli configure all network1 network2
 ```
 
-If Fabric networks were launched with 2 organizations, run:
+Instead, if you launched only one of the two Fabric networks, run the following after replacing `<network-id>` with either `network1` or `network2`:
 ```bash
-./bin/fabric-cli configure all network1 network2 --num-orgs=2
-```
-
-Instead, if you launched only one of the two Fabric networks, run the following after replacing `<network-id>` with either `network1` or `network2`, and `<1/2>` with number of organizations in the network:
-```bash
-./bin/fabric-cli configure all <network-id> --num-orgs=<1/2>
+./bin/fabric-cli configure all <network-id>
 ```
 
 **Wait for at least 5 minutes before moving on to the next step (testing interoperability modes) to allow the networks' IIN Agents to sync their respective memberships (which occur after every 5 minutes by default).**
@@ -103,6 +99,14 @@ This command syncs `network2`'s membership (target-network) in `network1` (local
 ./bin/fabric-cli configure membership --local-network=network2 --target-network=network1 --iin-agent-endpoint=localhost:9501
 ```
 Wait for 20-30 seconds after above commands to allow IIN Agents to finish the sync.
+
+#### Setting up DBE (Optional)
+
+If you wish to share data with end-to-end confidentiality using DBE (distributed broadcast encryption), i.e., with `--e2e-confidentiality=dbe`, the organizations of the requesting network must first jointly set up DBE parameters on that network's ledger. Each organization generates a secret that its peers keep locally and use to decrypt the views. To set up DBE in `network1`, run the following after replacing `<number-of-orgs>` with the number of organizations `network1` was launched with:
+```bash
+./scripts/dbe_init.sh <number-of-orgs> network1
+```
+Replace `network1` with `network2` to set up DBE in `network2` instead. This script uses each organization's IIN Agent identity, so the IIN Agents must have been started before. You don't need this step if you only use `--e2e-confidentiality=ecies` or no end-to-end confidentiality.
 
 ### Initializing the Corda Networks
 
@@ -260,6 +264,7 @@ Prepare `fabric-cli` for configuration suitably as follows.
         - Replace `<PATH-TO-WEAVER>` with the absolute path location of the `weaver` folder within your Cacti repository clone.
         - Set the `chaincode` attribute in each network to `simpleassettransfer`.
         - Set the `aclPolicyPrincipalType` attribute in `network2` to `ca`.
+        - Set `numOrgs` to the number of organizations the network was launched with (e.g., `2` if launched with 2 organizations). The default is `1`.
         - Otherwise, leave the default values unchanged.
 - Create `remote-network-config.json` file by copying `remote-network-config.json.template`. Use default values if relays and drivers are deployed in the host machine; else if they are deployed in Docker, update as follows:
     * Update value for `relayEndpoint` for `network1` as `relay-network1:9080`.
@@ -306,11 +311,11 @@ Create appropriate access control and verification policies for `network1` and `
 ./bin/fabric-cli configure create all --local-network=network2
 ```
 
-Load access control and verification policies onto the ledgers of `network1` and `network2` by running (replace `<1/2>` with number of organizations in the network):
+Load access control and verification policies onto the ledgers of `network1` and `network2` by running:
 
 ```bash
-./bin/fabric-cli configure network --local-network=network1 --num-orgs=<1/2>
-./bin/fabric-cli configure network --local-network=network2 --num-orgs=<1/2>
+./bin/fabric-cli configure network --local-network=network1
+./bin/fabric-cli configure network --local-network=network2
 ```
 
 **Wait for at least 5 minutes before moving on to the next step (testing interoperability modes) to allow the networks' IIN Agents to sync their respective memberships (which occur after every 5 minutes by default).**

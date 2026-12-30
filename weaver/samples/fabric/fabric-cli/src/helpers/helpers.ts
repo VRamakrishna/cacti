@@ -14,7 +14,9 @@ import {
   query,
   InvocationSpec,
 } from "./fabric-functions";
+import { EncryptionMechanism } from "@hyperledger-cacti/cacti-weaver-protos-js/common/crypto_pb";
 import { AssetPledge } from "@hyperledger-cacti/cacti-weaver-protos-js/common/asset_transfer_pb";
+import { ConfidentialPayloadContents } from "@hyperledger-cacti/cacti-weaver-protos-js/common/interop_payload_pb";
 import { InteroperableHelper } from "@hyperledger-cacti/cacti-weaver-sdk-fabric";
 import * as crypto from "crypto";
 import { promisify } from "util";
@@ -22,6 +24,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as dotenv from "dotenv";
 import logger from "./logger";
+import { parseE2EConfidentiality } from "./e2e-confidentiality";
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 
 // UPDATE Following if new env variable or config variable is added.
@@ -44,6 +47,7 @@ const configKeys = [
   "channelName",
   "chaincode",
   "aclPolicyPrincipalType",
+  "numOrgs",
 ];
 
 const signMessage = (message, privateKey) => {
@@ -716,6 +720,7 @@ const getNetworkConfig = (
   aclPolicyPrincipalType?: string;
   channelName?: string;
   chaincode?: string;
+  numOrgs: number;
 } => {
   const configPath = process.env.CONFIG_PATH
     ? path.join(process.env.CONFIG_PATH)
@@ -734,6 +739,7 @@ const getNetworkConfig = (
         aclPolicyPrincipalType: "",
         channelName: "",
         chaincode: "",
+        numOrgs: -1,
       };
     }
     return configJSON[networkId];
@@ -749,6 +755,7 @@ const getNetworkConfig = (
       aclPolicyPrincipalType: "",
       channelName: "",
       chaincode: "",
+      numOrgs: -1,
     };
   }
 };
@@ -955,6 +962,17 @@ const interopHelper = async (
   if (options["relay-tls-ca-files"]) {
     relayTlsCAFiles = options["relay-tls-ca-files"].split(":");
   }
+  let e2eFlag: boolean;
+  let e2eMechanism: EncryptionMechanism;
+  try {
+    ({ confidential: e2eFlag, mechanism: e2eMechanism } =
+      parseE2EConfidentiality(options["e2e-confidentiality"]));
+  } catch (error) {
+    spinner.fail(`${error.message}`);
+    logger.error(`${error.message}`);
+    return "";
+  }
+  spinner.info(`E2EFlag ${e2eFlag}, mechanism: ${e2eMechanism}`);
   try {
     const invokeObject = {
       channel: netConfig.channelName,
@@ -982,8 +1000,9 @@ const interopHelper = async (
       false,
       options["relay-tls"] === "true",
       relayTlsCAFiles,
-      options["e2e-confidentiality"] === "true",
+      e2eFlag,
       gateway,
+      e2eMechanism,
     );
     logger.info(
       `View from remote network: ${JSON.stringify(
@@ -994,7 +1013,7 @@ const interopHelper = async (
       `ViewB64: ${Buffer.from(interopFlowResponse.views[0].serializeBinary()).toString("base64")}`,
     );
     const remoteValue =
-      options["e2e-confidentiality"] === "true"
+      e2eFlag
         ? InteroperableHelper.getResponseDataFromView(
             interopFlowResponse.views[0],
             keyCert.key.toBytes(),
@@ -1004,11 +1023,19 @@ const interopHelper = async (
           );
     if (remoteValue.contents) {
       logger.debug(
-        `ViewB64Contents: ${Buffer.from(remoteValue.contents).toString("base64")}`,
+        `ViewB64Contents: ${remoteValue.contents[0]}`,
       );
+      logger.debug(JSON.stringify(ConfidentialPayloadContents.deserializeBinary(Buffer.from(remoteValue.contents[0], "base64")).toObject()))
+      if (remoteValue.contents.length==2) {
+        logger.debug(
+          `ViewB64Contents: ${remoteValue.contents[1]}`,
+        );
+        logger.debug(JSON.stringify(ConfidentialPayloadContents.deserializeBinary(Buffer.from(remoteValue.contents[1], "base64")).toObject()))
+      }
     }
+    // A DBE-encrypted value can only be decrypted by the local network's peers (when the view is submitted)
     spinner.succeed(
-      `Called Function ${applicationFunction}. With Args: ${invokeObject.ccArgs} ${remoteValue.data}`,
+      `Called Function ${applicationFunction}. With Args: ${invokeObject.ccArgs} ${"encrypted" in remoteValue && remoteValue.encrypted ? "<DBE-encrypted remote value>" : remoteValue.data}`,
     );
     await gateway.disconnect();
     return remoteValue.data;

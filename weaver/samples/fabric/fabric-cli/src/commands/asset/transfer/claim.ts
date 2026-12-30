@@ -23,6 +23,7 @@ import {
 } from "../../../helpers/fabric-functions";
 
 import logger from "../../../helpers/logger";
+import { e2eConfidentialityOptionDescription } from "../../../helpers/e2e-confidentiality";
 import * as dotenv from "dotenv";
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
 
@@ -92,8 +93,7 @@ const command: GluegunCommand = {
           },
           {
             name: "--e2e-confidentiality",
-            description:
-              "Flag indicating whether or not the view contents are confidential end-to-end across networks (client-to-interop-module).",
+            description: e2eConfidentialityOptionDescription,
           },
         ],
         command,

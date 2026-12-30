@@ -1,4 +1,4 @@
-ARG BUILD_TAG
+ARG BUILD_TAG=remote
 
 # Local Build
 # FROM node:18 AS builder-local
@@ -34,7 +34,7 @@ RUN deluser --remove-home node
 RUN addgroup -g 1000 relay
 RUN adduser -D -s /bin/sh -u 1000 -G relay relay
 
-ENV NODE_ENV production
+ENV NODE_ENV=production
 
 WORKDIR /driver/fabric
 
@@ -50,5 +50,5 @@ RUN chown -R relay:relay /driver/fabric
 USER relay
 
 ARG GIT_URL
-LABEL org.opencontainers.image.source ${GIT_URL}
+LABEL org.opencontainers.image.source=${GIT_URL}
 LABEL org.opencontainers.image.description="Hyperledger Cacti Weaver Fabric driver for retrieving ledger state on behalf of relays through Fabric interoperation chaincode."

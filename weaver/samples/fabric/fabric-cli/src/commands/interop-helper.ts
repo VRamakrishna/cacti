@@ -18,6 +18,7 @@ import {
 import { v4 as uuidv4 } from "uuid";
 
 import logger from "../helpers/logger";
+import { e2eConfidentialityOptionDescription } from "../helpers/e2e-confidentiality";
 import * as path from "path";
 import * as dotenv from "dotenv";
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
@@ -75,8 +76,7 @@ const command: GluegunCommand = {
           },
           {
             name: "--e2e-confidentiality",
-            description:
-              "Flag indicating whether or not the view contents are confidential end-to-end across networks (client-to-interop-module).",
+            description: e2eConfidentialityOptionDescription,
           },
           {
             name: "--debug",
@@ -123,7 +123,7 @@ const command: GluegunCommand = {
         appChaincodeId,
         applicationFunction,
       );
-
+      console.time('INTEROP_CALL')
       await interopHelper(
         options["local-network"],
         await generateViewAddress(
@@ -140,6 +140,7 @@ const command: GluegunCommand = {
         options,
         print,
       );
+      console.timeEnd('INTEROP_CALL')
       process.exit();
     } catch (error) {
       print.error(`Error Interop Call: ${error}`);

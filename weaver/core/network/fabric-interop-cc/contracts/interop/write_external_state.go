@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"time"
 
 	"github.com/golang/protobuf/proto"
 	"github.com/hyperledger/fabric-chaincode-go/shim"
@@ -31,25 +32,25 @@ type interop interface {
 
 // Extract data (i.e., query response) from view
 // TODO - Also take verification policy as parameter and determine if enough matching responses exist (current logic mandates unanimity among payloads)
-func ExtractAndValidateDataFromView(view *common.View, b64ViewContentList []string) ([]byte, error) {
+func ExtractAndValidateDataFromView(s *SmartContract, ctx contractapi.TransactionContextInterface, view *common.View, b64ViewContentList []string) ([]byte, error) {
 	var interopPayloadList []*common.InteropPayload
 	if view.Meta.Protocol == common.Meta_FABRIC {
 		var fabricViewData fabric.FabricView
 		err := protoV2.Unmarshal(view.Data, &fabricViewData)
 		if err != nil {
-			return nil, fmt.Errorf("FabricView Unmarshal error: %s", err)
+			return nil, logThenErrorf("FabricView Unmarshal error: %s", err)
 		}
 		interopPayloadList = make([]*common.InteropPayload, len(fabricViewData.EndorsedProposalResponses))
 		for i, endorsedProposalResponse := range fabricViewData.EndorsedProposalResponses {
 			var chaincodeAction peer.ChaincodeAction
 			err = proto.Unmarshal(endorsedProposalResponse.Payload.Extension, &chaincodeAction)
 			if err != nil {
-				return nil, fmt.Errorf("Unable to Unmarshal ChaincodeAction: %s", err.Error())
+				return nil, logThenErrorf("Unable to Unmarshal ChaincodeAction: %s", err.Error())
 			}
 			var interopPayload common.InteropPayload
 			err = protoV2.Unmarshal(chaincodeAction.Response.Payload, &interopPayload)
 			if err != nil {
-				return nil, fmt.Errorf("Unable to Unmarshal interopPayload: %s", err.Error())
+				return nil, logThenErrorf("Unable to Unmarshal interopPayload: %s", err.Error())
 			}
 			interopPayloadList[i] = &interopPayload
 		}
@@ -57,73 +58,129 @@ func ExtractAndValidateDataFromView(view *common.View, b64ViewContentList []stri
 		var cordaViewData corda.ViewData
 		err := protoV2.Unmarshal(view.Data, &cordaViewData)
 		if err != nil {
-			return nil, fmt.Errorf("CordaView Unmarshal error: %s", err)
+			return nil, logThenErrorf("CordaView Unmarshal error: %s", err)
 		}
 		interopPayloadList = make([]*common.InteropPayload, len(cordaViewData.NotarizedPayloads))
 		for i, notarizedPayload := range cordaViewData.NotarizedPayloads {
 			var interopPayload common.InteropPayload
 			err = protoV2.Unmarshal(notarizedPayload.Payload, &interopPayload)
 			if err != nil {
-				return nil, fmt.Errorf("Unable to Unmarshal interopPayload: %s", err.Error())
+				return nil, logThenErrorf("Unable to Unmarshal interopPayload: %s", err.Error())
 			}
 			interopPayloadList[i] = &interopPayload
 		}
 	} else {
-		return nil, fmt.Errorf("Cannot extract data from view; unsupported DLT type: %+v", view.Meta.Protocol)
+		return nil, logThenErrorf("Cannot extract data from view; unsupported DLT type: %+v", view.Meta.Protocol)
 	}
 
 	var payloadConfidential bool
 	var viewPayload []byte
+	funcStartTime := time.Now()
 	for i, interopPayload := range interopPayloadList {
 		// If view data is encrypted, match it to supplied decrypted data using the hash in the view payload
 		if interopPayload.Confidential {
-			// Unmarshal the (decrypted) confidential payload contents supplied by the caller
-			viewB64ContentBytes, err := base64.StdEncoding.DecodeString(b64ViewContentList[i])
-			if err != nil {
-				return nil, fmt.Errorf("Unable to base64 decode decrypted view content: %s", err.Error())
-			}
-			var confidentialPayloadContents common.ConfidentialPayloadContents
-			err = protoV2.Unmarshal(viewB64ContentBytes, &confidentialPayloadContents)
-			if err != nil {
-				return nil, fmt.Errorf("ConfidentialPayloadContents Unmarshal error: %s", err)
-			}
-			var confidentialPayload common.ConfidentialPayload
-			err = protoV2.Unmarshal(interopPayload.Payload, &confidentialPayload)
-			if err != nil {
-				return nil, fmt.Errorf("ConfidentialPayload Unmarshal error: %s", err)
-			}
-			if i == 0 {
-				if len(b64ViewContentList) != len(interopPayloadList) {
-					return nil, fmt.Errorf("Number of decrypted payloads (%d) does not match number of view contents (%d)", len(b64ViewContentList), len(interopPayloadList))
+			// The getters are nil-safe: a missing 'EncryptionInfo' defaults to ECIES
+			encryptionMechanism := interopPayload.GetEncryptionInfo().GetMechanism()
+			if encryptionMechanism == common.EncryptionMechanism_ECIES {
+				// Unmarshal the (decrypted) confidential payload contents supplied by the caller
+				viewB64ContentBytes, err := base64.StdEncoding.DecodeString(b64ViewContentList[i])
+				if err != nil {
+					return nil, logThenErrorf("Unable to base64 decode decrypted view content: %s", err.Error())
 				}
-				payloadConfidential = true
-				viewPayload = confidentialPayloadContents.Payload
-			} else if !payloadConfidential {
-				return nil, fmt.Errorf("Mismatching confidentiality flags among interop payloads")
-			} else if !bytes.Equal(viewPayload, confidentialPayloadContents.Payload) {
-				return nil, fmt.Errorf("Mismatching payloads in proposal responses: 0 - %+v, %d - %+v", viewPayload, i, confidentialPayloadContents.Payload)
-			}
-			if confidentialPayload.HashType == common.ConfidentialPayload_HMAC {
-				payloadHMAC := hmac.New(sha256.New, confidentialPayloadContents.Random)
-				payloadHMAC.Write(confidentialPayloadContents.Payload)
-				payloadHMACBytes := payloadHMAC.Sum(nil)
-				if !bytes.Equal(confidentialPayload.Hash, payloadHMACBytes) {
-					return nil, fmt.Errorf("View payload hash does not match hash of data submitted by client")
+				var confidentialPayloadContents common.ConfidentialPayloadContents
+				err = protoV2.Unmarshal(viewB64ContentBytes, &confidentialPayloadContents)
+				if err != nil {
+					return nil, logThenErrorf("ConfidentialPayloadContents Unmarshal error: %s", err)
+				}
+				var confidentialPayload common.ConfidentialPayload
+				err = protoV2.Unmarshal(interopPayload.Payload, &confidentialPayload)
+				if err != nil {
+					return nil, logThenErrorf("ConfidentialPayload Unmarshal error: %s", err)
+				}
+				if i == 0 {
+					if len(b64ViewContentList) != len(interopPayloadList) {
+						return nil, logThenErrorf("Number of decrypted payloads (%d) does not match number of view contents (%d)", len(b64ViewContentList), len(interopPayloadList))
+					}
+					payloadConfidential = true
+					viewPayload = confidentialPayloadContents.Payload
+				} else if !payloadConfidential {
+					return nil, logThenErrorf("Mismatching confidentiality flags among interop payloads")
+				} else if !bytes.Equal(viewPayload, confidentialPayloadContents.Payload) {
+					// TEST CODE below: uncomment only if you need to debug during testing
+					//fmt.Printf("Mismatching payloads: 0 - %+v, %d - %+v\n", viewPayload, i, confidentialPayloadContents.Payload)
+					return nil, logThenErrorf("Mismatching payloads in proposal responses: 0, %d", i)
+				}
+				if confidentialPayload.HashType == common.ConfidentialPayload_HMAC {
+					payloadHMAC := hmac.New(sha256.New, confidentialPayloadContents.Random)
+					payloadHMAC.Write(confidentialPayloadContents.Payload)
+					payloadHMACBytes := payloadHMAC.Sum(nil)
+					if !bytes.Equal(confidentialPayload.Hash, payloadHMACBytes) {
+						return nil, logThenErrorf("View payload hash does not match hash of data submitted by client")
+					}
+				} else {
+					return nil, logThenErrorf("Unsupported hash type in interop view payload: %+v", confidentialPayload.HashType)
+				}
+			} else if encryptionMechanism == common.EncryptionMechanism_DBE {
+				// Unmarshal the DBE payload contents supplied by the caller
+				var dbeConfidentialPayload common.DBEConfidentialPayload
+				err := protoV2.Unmarshal(interopPayload.Payload, &dbeConfidentialPayload)
+				if err != nil {
+					return nil, logThenErrorf("DBEConfidentialPayload Unmarshal error: %s", err)
+				}
+				// Decrypt the DBE-encrypted payload
+				secret, err := GetSecretKey(ctx)
+				if err != nil {
+					return nil, logThenErrorf("Error retrieving DBE secret: %s", err)
+				}
+				dbeParamsAndVersionBytes64, err := s.GetDbeUpdatePublicParams(ctx)
+				// TEST CODE below: uncomment only if you need to generate artifacts in 'test_data/' for unit testing
+				//fmt.Printf("DBE Public Params: %s\n", dbeParamsAndVersionBytes64)
+				if err != nil {
+					return nil, err
+				}
+				dbeParamsAndVersionBytes, err := base64.StdEncoding.DecodeString(dbeParamsAndVersionBytes64)
+				if err != nil {
+					return nil, logThenErrorf("Unable to base64 decode latest DBE SRS on ledger: %s", err.Error())
+				}
+				var dbeParamsAndVersion common.DBEKey
+				err = protoV2.Unmarshal(dbeParamsAndVersionBytes, &dbeParamsAndVersion)
+				if err != nil {
+					return nil, logThenErrorf("DBEKey Unmarshal error: %s", err)
+				}
+				dbeParamsUpdateLocalVersion, err := GetDbeUpdateLocalVersion(ctx, int(dbeParamsAndVersion.Version))
+				if err != nil {
+					return nil, err
+				}
+				decryptedPayload, err := decryptDBEPayload(int(dbeParamsAndVersion.Version), dbeParamsUpdateLocalVersion, interopPayload.Payload, dbeParamsAndVersion.Srs, secret)
+				if err != nil {
+					return nil, logThenErrorf("Error decrypting DBE-encrypted payload: %s", err)
+				}
+				if i == 0 {
+					payloadConfidential = true
+					viewPayload = decryptedPayload
+				} else if !payloadConfidential {
+					return nil, logThenErrorf("Mismatching confidentiality flags among interop payloads")
+				} else if !bytes.Equal(viewPayload, decryptedPayload) {
+					// TEST CODE below: uncomment only if you need to debug during testing
+					//fmt.Printf("Mismatching payloads: 0 - %+v, %d - %+v\n", viewPayload, i, decryptedPayload)
+					return nil, logThenErrorf("Mismatching payloads in proposal responses: 0, %d", i)
 				}
 			} else {
-				return nil, fmt.Errorf("Unsupported hash type in interop view payload: %+v", confidentialPayload.HashType)
+				return nil, logThenErrorf("Unknown or unsupported encryption mechanism in interop payload: %+v", encryptionMechanism)
 			}
 		} else {
 			if i == 0 {
 				viewPayload = interopPayload.Payload
 				payloadConfidential = false
 			} else if payloadConfidential {
-				return nil, fmt.Errorf("Mismatching confidentiality flags among interop payloads")
+				return nil, logThenErrorf("Mismatching confidentiality flags among interop payloads")
 			} else if !bytes.Equal(viewPayload, interopPayload.Payload) {
-				return nil, fmt.Errorf("Mismatching payloads in proposal responses: 0 - %+v, %d - %+v", viewPayload, i, interopPayload.Payload)
+				return nil, logThenErrorf("Mismatching payloads in proposal responses: 0 - %+v, %d - %+v", viewPayload, i, interopPayload.Payload)
 			}
 		}
 	}
+	funcExecutionTime := time.Since(funcStartTime)
+	fmt.Printf("EXTRACT_EXTERNAL_STATE: %+v\n", funcExecutionTime)
 	return viewPayload, nil
 }
 
@@ -131,27 +188,29 @@ func ExtractAndValidateDataFromView(view *common.View, b64ViewContentList []stri
 func (s *SmartContract) ParseAndValidateView(ctx contractapi.TransactionContextInterface, address, b64ViewProto string, b64ViewContentList []string) (string, error) {
 	viewB64Bytes, err := base64.StdEncoding.DecodeString(b64ViewProto)
 	if err != nil {
-		return "", fmt.Errorf("Unable to base64 decode data: %s", err.Error())
+		return "", logThenErrorf("Unable to base64 decode data: %s", err.Error())
 	}
 	var view common.View
 	err = protoV2.Unmarshal(viewB64Bytes, &view)
 	if err != nil {
-		return "", fmt.Errorf("View Unmarshal error: %s", err)
+		return "", logThenErrorf("View Unmarshal error: %s", err)
 	}
 
 	// 1. Verify proof
 	err = s.VerifyView(ctx, b64ViewProto, address)
 	if err != nil {
 		log.Errorf("Proof obtained from foreign network for query '%s' is INVALID", address)
-		return "", fmt.Errorf("VerifyView error: %s", err)
+		return "", logThenErrorf("VerifyView error: %s", err)
 	}
 
 	// 2. Extract response data for consumption by application chaincode
-	viewData, err := ExtractAndValidateDataFromView(&view, b64ViewContentList)
+	viewData, err := ExtractAndValidateDataFromView(s, ctx, &view, b64ViewContentList)
 	if err != nil {
 		return "", err
 	}
-	fmt.Printf("View data: %s\n", string(viewData))
+	fmt.Println("Extracted view data successfully")
+	// TEST CODE below: uncomment only if you need to debug during testing
+	//fmt.Printf("View data: %s\n", string(viewData))
 
 	return string(viewData), nil
 }
@@ -160,23 +219,31 @@ func (s *SmartContract) ParseAndValidateView(ctx contractapi.TransactionContextI
 // 1. Verify Proofs that are returned
 // 2. Call application chaincode
 func (s *SmartContract) WriteExternalState(ctx contractapi.TransactionContextInterface, applicationID string, applicationChannel string, applicationFunction string, applicationArgs []string, argIndicesForSubstitution []int, addresses []string, b64ViewProtos []string, b64ViewContents [][]string) error {
+	funcStartTime := time.Now()
 	if len(argIndicesForSubstitution) != len(addresses) {
-		return fmt.Errorf("Number of argument indices for substitution (%d) does not match number of addresses (%d)", len(argIndicesForSubstitution), len(addresses))
+		return logThenErrorf("Number of argument indices for substitution (%d) does not match number of addresses (%d)", len(argIndicesForSubstitution), len(addresses))
 	}
 	if len(addresses) != len(b64ViewProtos) {
-		return fmt.Errorf("Number of addresses (%d) does not match number of views (%d)", len(addresses), len(b64ViewProtos))
+		return logThenErrorf("Number of addresses (%d) does not match number of views (%d)", len(addresses), len(b64ViewProtos))
 	}
 	if len(addresses) != len(b64ViewContents) {
-		return fmt.Errorf("Number of addresses (%d) does not match number of view contents (%d)", len(addresses), len(b64ViewContents))
+		return logThenErrorf("Number of addresses (%d) does not match number of view contents (%d)", len(addresses), len(b64ViewContents))
 	}
 
 	arr := append([]string{applicationFunction}, applicationArgs...)
 
 	// 1. Verify proofs that are returned
 	for i, argIndex := range argIndicesForSubstitution {
+
+		// TEST CODE - logging encoded view data for use in unit tests
+		/*fmt.Printf("VIEW for arg %d: %s\n", i, b64ViewProtos[i])
+		for j := range len(b64ViewContents[i]) {
+			fmt.Printf("VIEW CONTENTS for arg %d, index %d: %s\n", i, j, b64ViewContents[i][j])
+		}*/
+
 		// Validate argument index
 		if argIndex >= len(applicationArgs) {
-			return fmt.Errorf("Index %d out of bounds of array (length %d)", argIndex, len(applicationArgs))
+			return logThenErrorf("Index %d out of bounds of array (length %d)", argIndex, len(applicationArgs))
 		}
 		// Validate proof and extract view data
 		viewData, err := s.ParseAndValidateView(ctx, addresses[i], b64ViewProtos[i], b64ViewContents[i])
@@ -192,8 +259,10 @@ func (s *SmartContract) WriteExternalState(ctx contractapi.TransactionContextInt
 	log.Info(fmt.Sprintf("Calling invoke chaincode. AppId: %s, appChannel: %s", applicationID, applicationChannel))
 	pbResp := ctx.GetStub().InvokeChaincode(applicationID, byteArgs, applicationChannel)
 	if pbResp.Status != shim.OK {
-		return fmt.Errorf("Application chaincode invoke error: %s", string(pbResp.GetMessage()))
+		return logThenErrorf("Application chaincode invoke error: %s", string(pbResp.GetMessage()))
 	}
+	funcExecutionTime := time.Since(funcStartTime)
+	fmt.Printf("WRITE_EXTERNAL_STATE: %+v\n", funcExecutionTime)
 	return nil
 }
 
@@ -205,21 +274,21 @@ func (s *SmartContract) WriteExternalState(ctx contractapi.TransactionContextInt
 func (s *SmartContract) VerifyView(ctx contractapi.TransactionContextInterface, b64ViewProto string, address string) error {
 	viewB64Bytes, err := base64.StdEncoding.DecodeString(b64ViewProto)
 	if err != nil {
-		return fmt.Errorf("Unable to base64 decode data: %s", err.Error())
+		return logThenErrorf("Unable to base64 decode data: %s", err.Error())
 	}
 	var view common.View
 	err = protoV2.Unmarshal(viewB64Bytes, &view)
 	if err != nil {
-		return fmt.Errorf("View Unmarshal error: %s", err)
+		return logThenErrorf("View Unmarshal error: %s", err)
 	}
 	addressStruct, err := parseAddress(address)
 	if err != nil {
-		return fmt.Errorf("Unable to parse address: %s", err.Error())
+		return logThenErrorf("Unable to parse address: %s", err.Error())
 	}
 	// Find the verification policy for the network and view.
 	verificationPolicy, err := resolvePolicy(s, ctx, addressStruct.LedgerSegment, addressStruct.ViewSegment)
 	if err != nil {
-		return fmt.Errorf("Unable to resolve verification policy: %s", err.Error())
+		return logThenErrorf("Unable to resolve verification policy: %s", err.Error())
 	}
 	switch view.Meta.Protocol {
 	case common.Meta_CORDA:
@@ -227,7 +296,7 @@ func (s *SmartContract) VerifyView(ctx contractapi.TransactionContextInterface, 
 		case "Notarization":
 			return verifyCordaNotarization(s, ctx, view.Data, verificationPolicy, addressStruct.LedgerSegment, address)
 		default:
-			return fmt.Errorf("Proof type not supported: %s", view.Meta.ProofType)
+			return logThenErrorf("Proof type not supported: %s", view.Meta.ProofType)
 		}
 	case common.Meta_FABRIC:
 		switch view.Meta.ProofType {
@@ -240,10 +309,10 @@ func (s *SmartContract) VerifyView(ctx contractapi.TransactionContextInterface, 
 				addressStruct.LedgerSegment,
 				address)
 		default:
-			return fmt.Errorf("Proof type not supported: %s", view.Meta.ProofType)
+			return logThenErrorf("Proof type not supported: %s", view.Meta.ProofType)
 		}
 	default:
-		return fmt.Errorf("Verification Error: Unrecognised protocol %s", view.Meta.Protocol)
+		return logThenErrorf("Verification Error: Unrecognised protocol %s", view.Meta.Protocol)
 	}
 
 	// TODO: Somewhere, we need to validate the requestor certificate and the nonce within the InteropPayload
@@ -254,46 +323,51 @@ func (s *SmartContract) VerifyView(ctx contractapi.TransactionContextInterface, 
 //
 // Verification requires the following steps:
 // 1. Create [CordaViewData] from the view.
-// 2. TODO: Verify address in payload is the same as original address
+// 2. Verify address in payload is the same as original address
 // 3. Verify each of the signatures in the Notarization array according to the data bytes and certificate.
 // 4. Check the certificates are valid according to the Membership.
 // 5. Check the notarizations fulfill the verification policy of the request.
 func verifyCordaNotarization(s *SmartContract, ctx contractapi.TransactionContextInterface, data []byte, verificationPolicy *common.Policy, securityDomain, address string) error {
+	// Create CordaViewData from the seralized view data
 	var cordaViewData corda.ViewData
 	err := protoV2.Unmarshal(data, &cordaViewData)
 	if err != nil {
-		return fmt.Errorf("Unable to decode corda view data: %s", err.Error())
+		return logThenErrorf("Unable to decode corda view data: %s", err.Error())
 	}
 
 	signerList := []string{}
 	var viewPayload []byte
-	// 3. Verify each of the signatures in the Notarization array according to the data bytes and certificate.
 	for i, value := range cordaViewData.NotarizedPayloads {
 		x509Cert, err := parseCert(value.Certificate)
 		if err != nil {
-			return fmt.Errorf("Unable to parse certificate: %s", err.Error())
+			return logThenErrorf("Unable to parse certificate: %s", err.Error())
 		}
 		if i == 0 {
 			viewPayload = value.Payload
 		}
+		// 2. Verify address in each proposal response payload is the same as original address
 		var interopPayload common.InteropPayload
 		err = protoV2.Unmarshal(value.Payload, &interopPayload)
 		if err != nil {
-			return fmt.Errorf("Unable to decode corda view data: %s", err.Error())
+			return logThenErrorf("Unable to decode corda view data: %s", err.Error())
 		}
+		if address != interopPayload.Address {
+			return logThenErrorf("Address in response does not match original address: Original: %s Response: %s", address, interopPayload.Address)
+		}
+		// 3. Verify each of the signatures in the Notarization array according to the data bytes and certificate.
 		decodedSignature, err := base64.StdEncoding.DecodeString(value.Signature)
 		if err != nil {
-			return fmt.Errorf("Corda signature could not be decoded from base64: %s", err.Error())
+			return logThenErrorf("Corda signature could not be decoded from base64: %s", err.Error())
 		}
 		err = validateSignature(string(value.Payload), x509Cert, string(decodedSignature))
 		if err != nil {
-			return fmt.Errorf("Unable to Validate Signature: %s", err.Error())
+			return logThenErrorf("Unable to Validate Signature: %s", err.Error())
 		}
 		signerList = append(signerList, value.Id)
 		// 4. Check the certificates are valid according to the Membership.
 		err = verifyMemberInSecurityDomain(s, ctx, value.Certificate, securityDomain, value.Id)
 		if err != nil {
-			return fmt.Errorf("Verify membership failed. Certificate not valid: %s", err.Error())
+			return logThenErrorf("Verify membership failed. Certificate not valid: %s", err.Error())
 		}
 	}
 
@@ -301,7 +375,7 @@ func verifyCordaNotarization(s *SmartContract, ctx contractapi.TransactionContex
 	requiredSigners := verificationPolicy.Criteria
 	for _, signer := range requiredSigners {
 		if !Contains(signerList, signer) {
-			return fmt.Errorf("Notarizations missing signer: %s", signer)
+			return logThenErrorf("Notarizations missing signer: %s", signer)
 		}
 	}
 	log.Infof("Proof associated with response '%s' from Corda network for query '%s' is VALID", string(viewPayload), address)
@@ -323,7 +397,7 @@ func verifyFabricNotarization(s *SmartContract, ctx contractapi.TransactionConte
 	var fabricViewData fabric.FabricView
 	err := protoV2.Unmarshal(data, &fabricViewData)
 	if err != nil {
-		return fmt.Errorf("Unable to decode fabric view data: %s", err.Error())
+		return logThenErrorf("Unable to decode fabric view data: %s", err.Error())
 	}
 	signerList := []string{}
 	var viewPayload []byte
@@ -332,7 +406,7 @@ func verifyFabricNotarization(s *SmartContract, ctx contractapi.TransactionConte
 		var chaincodeAction peer.ChaincodeAction
 		err = proto.Unmarshal(endorsedProposalResponse.Payload.Extension, &chaincodeAction)
 		if err != nil {
-			return fmt.Errorf("Unable to Unmarshal ChaincodeAction: %s", err.Error())
+			return logThenErrorf("Unable to Unmarshal ChaincodeAction: %s", err.Error())
 		}
 		if i == 0 {
 			viewPayload = chaincodeAction.Response.Payload
@@ -340,34 +414,34 @@ func verifyFabricNotarization(s *SmartContract, ctx contractapi.TransactionConte
 		var interopPayload common.InteropPayload
 		err = protoV2.Unmarshal(chaincodeAction.Response.Payload, &interopPayload)
 		if err != nil {
-			return fmt.Errorf("Unable to Unmarshal interopPayload: %s", err.Error())
+			return logThenErrorf("Unable to Unmarshal interopPayload: %s", err.Error())
 		}
 		if address != interopPayload.Address {
-			return fmt.Errorf("Address in response does not match original address: Original: %s Response: %s", address, interopPayload.Address)
+			return logThenErrorf("Address in response does not match original address: Original: %s Response: %s", address, interopPayload.Address)
 		}
 
 		var serialisedIdentity msp.SerializedIdentity
 		err := proto.Unmarshal(endorsedProposalResponse.Endorsement.Endorser, &serialisedIdentity)
 		x509Cert, err := parseCert(string(serialisedIdentity.IdBytes))
 		if err != nil {
-			return fmt.Errorf("Unable to parse certificate: %s", err.Error())
+			return logThenErrorf("Unable to parse certificate: %s", err.Error())
 		}
 		proposalResponsePayloadBytes, err := proto.Marshal(endorsedProposalResponse.Payload)
 		if err != nil {
-			return fmt.Errorf("Unable to marshal proposal response payload: %s", err.Error())
+			return logThenErrorf("Unable to marshal proposal response payload: %s", err.Error())
 		}
 
 		// 3. Verify each of the endorser signatures in the ProposalResponse according to the response payload and certificate.
 		err = validateSignature(string(append(proposalResponsePayloadBytes, endorsedProposalResponse.Endorsement.Endorser...)), x509Cert, string(endorsedProposalResponse.Endorsement.Signature))
 		if err != nil {
-			return fmt.Errorf("Unable to Validate Signature: %s", err.Error())
+			return logThenErrorf("Unable to Validate Signature: %s", err.Error())
 		}
 
 		// 4. Check each of the endorser certificates matches the member's entry in the network's Membership.
 		org := serialisedIdentity.Mspid
 		err = verifyMemberInSecurityDomain(s, ctx, string(serialisedIdentity.IdBytes), securityDomain, org)
 		if err != nil {
-			return fmt.Errorf("Verify membership failed. Certificate not valid: %s", err.Error())
+			return logThenErrorf("Verify membership failed. Certificate not valid: %s", err.Error())
 		}
 		signerList = append(signerList, org)
 	}
@@ -375,7 +449,7 @@ func verifyFabricNotarization(s *SmartContract, ctx contractapi.TransactionConte
 	requiredSigners := verificationPolicy.Criteria
 	for _, signer := range requiredSigners {
 		if !Contains(signerList, signer) {
-			return fmt.Errorf("Notarizations missing signer: %s", signer)
+			return logThenErrorf("Notarizations missing signer: %s", signer)
 		}
 	}
 	log.Infof("Proof associated with response '%s' from Fabric network for query '%s' is VALID", string(viewPayload), address)

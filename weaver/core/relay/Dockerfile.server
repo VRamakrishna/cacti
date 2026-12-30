@@ -45,7 +45,7 @@ RUN cd /opt/relay && RUSTFLAGS="-Clinker=musl-gcc -Crelocation-model=static" car
 FROM alpine:latest AS server
 
 RUN apk add --no-cache sqlite-libs
-LABEL COMPONENT=i"relay server"
+LABEL COMPONENT="relay server"
 LABEL SOLUTION=dlt-interop
 
 RUN addgroup -g 1000 relay
@@ -84,5 +84,5 @@ ARG VERSION
 ARG PROTOS_VERSION
 ARG GIT_URL
 LABEL COMMIT=${COMMIT} BRANCH=${BRANCH} VERSION=${VERSION} ROTOS_VERSION=${PROTOS_VERSION}
-LABEL org.opencontainers.image.source ${GIT_URL}
+LABEL org.opencontainers.image.source=${GIT_URL}
 LABEL org.opencontainers.image.description="Hyperledger Cacti Weaver relay server for exchanging interoperability requests and responses between distributed ledger networks."

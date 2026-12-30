@@ -5,6 +5,7 @@
 /* eslint-disable */
 
 import * as jspb from "google-protobuf";
+import * as common_crypto_pb from "../common/crypto_pb";
 
 export class Query extends jspb.Message { 
     clearPolicyList(): void;
@@ -30,6 +31,11 @@ export class Query extends jspb.Message {
     getConfidential(): boolean;
     setConfidential(value: boolean): Query;
 
+    hasEncryptioninfo(): boolean;
+    clearEncryptioninfo(): void;
+    getEncryptioninfo(): common_crypto_pb.EncryptionInfo | undefined;
+    setEncryptioninfo(value?: common_crypto_pb.EncryptionInfo): Query;
+
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): Query.AsObject;
     static toObject(includeInstance: boolean, msg: Query): Query.AsObject;
@@ -52,5 +58,6 @@ export namespace Query {
         requestId: string,
         requestingOrg: string,
         confidential: boolean,
+        encryptioninfo?: common_crypto_pb.EncryptionInfo.AsObject,
     }
 }

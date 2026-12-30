@@ -5,6 +5,7 @@
 /* eslint-disable */
 
 import * as jspb from "google-protobuf";
+import * as common_crypto_pb from "../common/crypto_pb";
 
 export class InteropPayload extends jspb.Message { 
     getPayload(): Uint8Array | string;
@@ -15,10 +16,13 @@ export class InteropPayload extends jspb.Message {
     setAddress(value: string): InteropPayload;
     getConfidential(): boolean;
     setConfidential(value: boolean): InteropPayload;
-    getRequestorCertificate(): string;
-    setRequestorCertificate(value: string): InteropPayload;
     getNonce(): string;
     setNonce(value: string): InteropPayload;
+
+    hasEncryptioninfo(): boolean;
+    clearEncryptioninfo(): void;
+    getEncryptioninfo(): common_crypto_pb.EncryptionInfo | undefined;
+    setEncryptioninfo(value?: common_crypto_pb.EncryptionInfo): InteropPayload;
 
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): InteropPayload.AsObject;
@@ -35,8 +39,8 @@ export namespace InteropPayload {
         payload: Uint8Array | string,
         address: string,
         confidential: boolean,
-        requestorCertificate: string,
         nonce: string,
+        encryptioninfo?: common_crypto_pb.EncryptionInfo.AsObject,
     }
 }
 
@@ -73,6 +77,33 @@ export namespace ConfidentialPayload {
     HMAC = 0,
     }
 
+}
+
+export class DBEConfidentialPayload extends jspb.Message { 
+    getEncryptedPayload(): Uint8Array | string;
+    getEncryptedPayload_asU8(): Uint8Array;
+    getEncryptedPayload_asB64(): string;
+    setEncryptedPayload(value: Uint8Array | string): DBEConfidentialPayload;
+    clearTargetsList(): void;
+    getTargetsList(): Array<number>;
+    setTargetsList(value: Array<number>): DBEConfidentialPayload;
+    addTargets(value: number, index?: number): number;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): DBEConfidentialPayload.AsObject;
+    static toObject(includeInstance: boolean, msg: DBEConfidentialPayload): DBEConfidentialPayload.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: DBEConfidentialPayload, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): DBEConfidentialPayload;
+    static deserializeBinaryFromReader(message: DBEConfidentialPayload, reader: jspb.BinaryReader): DBEConfidentialPayload;
+}
+
+export namespace DBEConfidentialPayload {
+    export type AsObject = {
+        encryptedPayload: Uint8Array | string,
+        targetsList: Array<number>,
+    }
 }
 
 export class ConfidentialPayloadContents extends jspb.Message { 

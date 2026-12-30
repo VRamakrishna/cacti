@@ -23,4 +23,6 @@ pub struct Query {
     pub requesting_org: ::prost::alloc::string::String,
     #[prost(bool, tag = "10")]
     pub confidential: bool,
+    #[prost(message, optional, tag = "11")]
+    pub encryption_info: ::core::option::Option<super::crypto::EncryptionInfo>,
 }

@@ -126,17 +126,21 @@ Example config:
     "relayEndpoint": "",
     "mspId": "",
     "channelName": "",
-    "chaincode": ""
+    "chaincode": "",
+    "numOrgs": 1
   },
   "network2": {
     "connProfilePath": "",
     "relayEndpoint": "",
     "mspId": "",
     "channelName": "",
-    "chaincode": ""
+    "chaincode": "",
+    "numOrgs": 1
   }
 }
 ```
+
+`numOrgs` is the number of organizations the network was launched with (default `1`). Commands like `configure all` and `configure network` use it to set up every organization, so update it if you launched a network with more organizations, e.g., `./bin/fabric-cli config set network1 numOrgs 2`.
 
 ## Data Sharing
 
@@ -156,10 +160,32 @@ Examples of cross-network queries (via relays) are as follows (the last part of 
   ```
   * The `--relay-tls` switch indicates whether or not the local network relay requires a TLS connection
   * The `--relay-tls-ca-files` switch indicates the path to the relay server's TLS CA certificates. Specify a colon-separated list if there are more than one.
-- Fabric network `network1` requesting a view from Fabric network `network2` with the view contents confidential between the `network1` client and the `network2` peers
-  ```bash
-  ./bin/fabric-cli interop --local-network=network1 --requesting-org=Org1MSP --e2e-confidentiality=true localhost:9083/network2/mychannel:simplestate:Read:Arcturus
-  ```
+- Fabric network `network1` requesting a view from Fabric network `network2` with the view contents confidential end-to-end, i.e., hidden from the relays and drivers in between. The `--e2e-confidentiality` switch selects the encryption mechanism (case-insensitive):
+  * `ecies` (or `true`): `network2`'s peers encrypt the view contents for the `network1` client, which decrypts them
+    ```bash
+    ./bin/fabric-cli interop --local-network=network1 --requesting-org=Org1MSP --e2e-confidentiality=ecies localhost:9083/network2/mychannel:simplestate:Read:Arcturus
+    ```
+  * `dbe` (distributed broadcast encryption): `network2`'s peers encrypt the view contents for the organizations of `network1`, whose peers decrypt them when the view is validated and written to the ledger; the `network1` client never sees the plaintext. This requires DBE to be set up in `network1` first (see [DBE Setup](#dbe-setup)).
+    ```bash
+    ./bin/fabric-cli interop --local-network=network1 --requesting-org=Org1MSP --e2e-confidentiality=dbe localhost:9083/network2/mychannel:simplestate:Read:Arcturus
+    ```
+  * The `relay send` and `relay poll` commands support only `ecies` (or `true`).
+
+### DBE Setup
+
+Before a network can request views with `--e2e-confidentiality=dbe`, its organizations must jointly set up the DBE parameters (SRS) on its ledger: one init request, and then one update request per organization (each organization generates a secret that its peers keep locally). To do this in a test network, run the following from this folder after the network has been initialized (`./bin/fabric-cli configure all <network-id>`) and its IIN agents have been set up (the update requests are submitted using each organization's IIN agent identity):
+```bash
+./scripts/dbe_init.sh <number-of-orgs> [<network-id>]
+```
+For example, `./scripts/dbe_init.sh 2 network1` for `network1` launched with 2 organizations (`<network-id>` defaults to `network1`).
+
+Alternatively, run the individual steps (repeat the last two commands for each organization `N` in turn, with `--entity-id=N`):
+```bash
+./bin/fabric-cli configure dbe init --target-network=network1 --seed=<seed>
+./bin/fabric-cli configure dbe validate --init --target-network=network1
+./bin/fabric-cli configure dbe update --target-network=network1 --entity-id=1 --org=Org1MSP --user=<username>
+./bin/fabric-cli configure dbe validate --update --target-network=network1 --org=Org1MSP
+```
 
 
 ## Asset Exchange

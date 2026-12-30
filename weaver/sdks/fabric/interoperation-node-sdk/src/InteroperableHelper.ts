@@ -24,6 +24,7 @@ import {
   serializeRemoteProposalResponse,
 } from "./decoders";
 import statePb from "@hyperledger-cacti/cacti-weaver-protos-js/common/state_pb";
+import cryptoPb from "@hyperledger-cacti/cacti-weaver-protos-js/common/crypto_pb";
 import fabricViewPb from "@hyperledger-cacti/cacti-weaver-protos-js/fabric/view_data_pb";
 import cordaViewPb from "@hyperledger-cacti/cacti-weaver-protos-js/corda/view_data_pb";
 import interopPayloadPb from "@hyperledger-cacti/cacti-weaver-protos-js/common/interop_payload_pb";
@@ -227,6 +228,8 @@ const getResponseDataFromView = (view, privKeyPEM = null) => {
     let responsePayload = "";
     const responsePayloadContents = [];
     let payloadConfidential = false;
+    // Whether the payloads are DBE-encrypted (only the requesting network's peers can decrypt them)
+    let payloadDBEEncrypted = false;
     for (let i = 0; i < fabricViewProposalResponses.length; i++) {
       const fabricViewChaincodeAction =
         proposalPb.ChaincodeAction.deserializeBinary(
@@ -236,47 +239,79 @@ const getResponseDataFromView = (view, privKeyPEM = null) => {
         fabricViewChaincodeAction.getResponse().getPayload_asU8(),
       );
       if (interopPayload.getConfidential()) {
-        // Currently this is only supported for Fabric because it uses ECDSA keys in wallets
-        const confidentialPayload =
-          interopPayloadPb.ConfidentialPayload.deserializeBinary(
-            interopPayload.getPayload_asU8(),
+        // Responses that predate 'encryptionInfo' were encrypted using ECIES
+        const encryptionMechanism =
+          interopPayload.getEncryptioninfo()?.getMechanism() ??
+          cryptoPb.EncryptionMechanism.ECIES;
+        if (encryptionMechanism == cryptoPb.EncryptionMechanism.ECIES) {
+          // Currently this is only supported for Fabric because it uses ECDSA keys in wallets
+          const confidentialPayload =
+            interopPayloadPb.ConfidentialPayload.deserializeBinary(
+              interopPayload.getPayload_asU8(),
+            );
+          const decryptedPayload = decryptData(
+            Buffer.from(confidentialPayload.getEncryptedPayload()),
+            privKeyPEM,
           );
-        const decryptedPayload = decryptData(
-          Buffer.from(confidentialPayload.getEncryptedPayload()),
-          privKeyPEM,
-        );
-        const decryptedPayloadContents =
-          interopPayloadPb.ConfidentialPayloadContents.deserializeBinary(
-            Uint8Array.from(Buffer.from(decryptedPayload)),
-          );
-        if (i === 0) {
-          viewAddress = interopPayload.getAddress();
-          responsePayload = Buffer.from(
-            decryptedPayloadContents.getPayload(),
-          ).toString();
-          payloadConfidential = true;
-        } else if (!payloadConfidential) {
-          throw new Error(
-            `Mismatching payload confidentiality flags across proposal responses`,
-          );
-        } else {
-          // Match view addresses in the different proposal responses
-          if (viewAddress !== interopPayload.getAddress()) {
+          const decryptedPayloadContents =
+            interopPayloadPb.ConfidentialPayloadContents.deserializeBinary(
+              Uint8Array.from(Buffer.from(decryptedPayload)),
+            );
+          if (i === 0) {
+            viewAddress = interopPayload.getAddress();
+            responsePayload = Buffer.from(
+              decryptedPayloadContents.getPayload(),
+            ).toString();
+            payloadConfidential = true;
+          } else if (!payloadConfidential) {
+            throw new Error(
+              `Mismatching payload confidentiality flags across proposal responses`,
+            );
+          } else if (payloadDBEEncrypted) {
+            throw new Error(
+              `Mismatching encryption mechanisms across proposal responses`,
+            );
+          } else {
+            // Match view addresses in the different proposal responses
+            if (viewAddress !== interopPayload.getAddress()) {
+              throw new Error(
+                `Proposal response view addresses mismatch: 0 - ${viewAddress}, ${i} - ${interopPayload.getAddress()}`,
+              );
+            }
+            // Match decrypted view payloads from the different proposal responses
+            const currentResponsePayload = Buffer.from(
+              decryptedPayloadContents.getPayload(),
+            ).toString();
+            if (responsePayload !== currentResponsePayload) {
+              throw new Error(
+                `Decrypted proposal response payloads mismatch: 0 - ${responsePayload}, ${i} - ${currentResponsePayload}`,
+              );
+            }
+          }
+          responsePayloadContents.push(decryptedPayload.toString("base64"));
+        } else if (encryptionMechanism == cryptoPb.EncryptionMechanism.DBE) {
+          // The payload is encrypted for the requesting network's peers, which hold the DBE secrets, so this client
+          // cannot decrypt it: only match the view addresses and encryption mechanisms across proposal responses
+          if (i === 0) {
+            viewAddress = interopPayload.getAddress();
+            payloadConfidential = true;
+            payloadDBEEncrypted = true;
+          } else if (!payloadConfidential) {
+            throw new Error(
+              `Mismatching payload confidentiality flags across proposal responses`,
+            );
+          } else if (!payloadDBEEncrypted) {
+            throw new Error(
+              `Mismatching encryption mechanisms across proposal responses`,
+            );
+          } else if (viewAddress !== interopPayload.getAddress()) {
             throw new Error(
               `Proposal response view addresses mismatch: 0 - ${viewAddress}, ${i} - ${interopPayload.getAddress()}`,
             );
           }
-          // Match decrypted view payloads from the different proposal responses
-          const currentResponsePayload = Buffer.from(
-            decryptedPayloadContents.getPayload(),
-          ).toString();
-          if (responsePayload !== currentResponsePayload) {
-            throw new Error(
-              `Decrypted proposal response payloads mismatch: 0 - ${responsePayload}, ${i} - ${currentResponsePayload}`,
-            );
-          }
+        } else {
+          throw new Error(`Unsupported encryption mechanism: ${encryptionMechanism}`);
         }
-        responsePayloadContents.push(decryptedPayload.toString("base64"));
       } else {
         if (i === 0) {
           viewAddress = interopPayload.getAddress();
@@ -303,7 +338,10 @@ const getResponseDataFromView = (view, privKeyPEM = null) => {
         }
       }
     }
-    if (payloadConfidential) {
+    if (payloadDBEEncrypted) {
+      // The data stays encrypted: it is decrypted by the requesting network's peers when the view is submitted
+      return { viewAddress: viewAddress, data: null, encrypted: true };
+    } else if (payloadConfidential) {
       return {
         viewAddress: viewAddress,
         data: responsePayload,
@@ -571,6 +609,26 @@ const getPolicyCriteriaForAddress = async (
   }
 };
 
+const getDBEKeyBytesB64 = async (
+  contract: Contract,
+): Promise<string> => {
+  const [queryResponse, queryResponseError] = await helpers.handlePromise(
+    contract.evaluateTransaction(
+      "GetDbeUpdatePublicParams",
+    ),
+  );
+  if (queryResponseError) {
+    throw new Error(
+      `Error evaluating transaction GetDbeUpdatePublicParams ${queryResponseError}`,
+    );
+  }
+  if (!queryResponse || queryResponse.length === 0) {
+    throw new Error(`No DBE Key found on ledger`);
+  }
+  // The chaincode returns the serialized DBE key (SRS and version) in base64 form
+  return queryResponse.toString();
+};
+
 /**
  * Verifies the view by using chaincode function in interop chaincode. Verification is based on verification policy of the network, proof type and protocol type.
  **/
@@ -652,6 +710,7 @@ const interopFlow = async (
   tlsRootCACertPaths?: Array<string>,
   confidential: boolean = false,
   gateway: Gateway = null,
+  encryptionMechanism: cryptoPb.EncryptionMechanism = cryptoPb.EncryptionMechanism.ECIES,
 ): Promise<{ views: Array<any>; result: any }> => {
   if (interopArgIndices.length !== interopJSONs.length) {
     throw new Error(
@@ -675,6 +734,7 @@ const interopFlow = async (
         useTls,
         tlsRootCACertPaths,
         confidential,
+        encryptionMechanism,
       ),
     );
     if (requestResponseError) {
@@ -687,7 +747,8 @@ const interopFlow = async (
       Buffer.from(requestResponse.view.serializeBinary()).toString("base64"),
     );
     computedAddresses.push(requestResponse.address);
-    if (confidential) {
+    console.time('VIEW_EXTRACTION_AND_VALIDATION');
+    if (confidential && encryptionMechanism === cryptoPb.EncryptionMechanism.ECIES) {
       const respData = getResponseDataFromView(
         requestResponse.view,
         keyCert.key.toBytes(),
@@ -719,6 +780,7 @@ const interopFlow = async (
     endorsingOrgs,
     gateway,
   );
+  console.timeEnd('VIEW_EXTRACTION_AND_VALIDATION');
   return { views, result };
 };
 
@@ -808,12 +870,15 @@ const submitTransactionWithRemoteViews = async (
   if (endorsingOrgs.length > 0) {
     tx.setEndorsingOrganizations(...endorsingOrgs);
   }
+  console.time('VIEW_VALIDATION');
   const [result, submitError] = await helpers.handlePromise(
     tx.submit(...ccArgs),
   );
   if (submitError) {
+    console.timeEnd('VIEW_VALIDATION');
     throw new Error(`submitTransaction Error: ${submitError}`);
   }
+  console.timeEnd('VIEW_VALIDATION');
   return result;
 };
 
@@ -834,6 +899,7 @@ const getRemoteView = async (
   useTls: boolean = false,
   tlsRootCACertPaths?: Array<string>,
   confidential: boolean = false,
+  encryptionMechanism: cryptoPb.EncryptionMechanism = cryptoPb.EncryptionMechanism.ECIES,
 ): Promise<{ view: any; address: any }> => {
   const {
     address,
@@ -867,6 +933,12 @@ const getRemoteView = async (
       `InteropFlow failed to get policy criteria: ${policyCriteriaError}`,
     );
   }
+
+  let encryptionKeyBytesBase64 = "";
+  if (encryptionMechanism === cryptoPb.EncryptionMechanism.DBE) {
+   encryptionKeyBytesBase64 = await getDBEKeyBytesB64(interopContract);
+  }
+
   const relay = useTls
     ? new Relay(localRelayEndpoint, true, tlsRootCACertPaths)
     : new Relay(localRelayEndpoint);
@@ -886,6 +958,8 @@ const getRemoteView = async (
       // Org is empty as the name is in the certs for
       org,
       confidential,
+      encryptionMechanism,
+      encryptionKeyBytesBase64,
     ),
   );
   if (relayResponseError) {

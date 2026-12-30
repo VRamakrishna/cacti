@@ -9,6 +9,7 @@ import * as networks_networks_pb from "../networks/networks_pb";
 import * as common_ack_pb from "../common/ack_pb";
 import * as common_state_pb from "../common/state_pb";
 import * as common_events_pb from "../common/events_pb";
+import * as common_crypto_pb from "../common/crypto_pb";
 
 interface INetworkService extends grpc.ServiceDefinition<grpc.UntypedServiceImplementation> {
     requestState: INetworkService_IRequestState;

@@ -78,6 +78,8 @@ fabric-cli:
 	./bin/fabric-cli config set network2 aclPolicyPrincipalType ca && \
 	./bin/fabric-cli config set network1 chaincode $(chaincode) && \
 	./bin/fabric-cli config set network2 chaincode $(chaincode) && \
+	./bin/fabric-cli config set network1 numOrgs 2 && \
+	./bin/fabric-cli config set network2 numOrgs 2 && \
 	cp chaincode.json.template chaincode.json && \
 	cp remote-network-config.json.template remote-network-config.json && \
 	sed -i "s#localhost:9080#relay-network1:9080#g" remote-network-config.json && \
@@ -88,8 +90,8 @@ fabric-cli:
 	sed -i "s#localhost:30006#corda_network2_partya_1:10003#g" remote-network-config.json && \
 	./bin/fabric-cli configure create all --local-network=network1 && \
 	./bin/fabric-cli configure create all --local-network=network2 && \
-	./bin/fabric-cli configure network --local-network=network1 --num-orgs=2 && \
-	./bin/fabric-cli configure network --local-network=network2 --num-orgs=2 && \
+	./bin/fabric-cli configure network --local-network=network1 && \
+	./bin/fabric-cli configure network --local-network=network2 && \
 	./bin/fabric-cli configure membership --local-network=network1 --target-network=network2 --iin-agent-endpoint=localhost:9500 && \
 	sleep 30 && \
 	docker logs iin-agent-Org1MSP-network1 && \

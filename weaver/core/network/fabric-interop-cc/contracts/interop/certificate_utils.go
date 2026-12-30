@@ -28,6 +28,8 @@ import (
 	"github.com/ethereum/go-ethereum/crypto/ecies"
 	"github.com/golang/protobuf/proto"
 	"github.com/hyperledger-cacti/cacti/weaver/common/protos-go/v3/common"
+	math "github.com/IBM/mathlib"
+	protoV2 "google.golang.org/protobuf/proto"
 )
 
 const (
@@ -103,7 +105,7 @@ func verifyCaCertificate(cert *x509.Certificate, memberCertificate string) error
 	}
 	err = validateCertificateUsingCA(cert, memberX509Cert, true)
 	if err != nil {
-		return fmt.Errorf("CA Certificate is not valid: %s", err.Error())
+		return logThenErrorf("CA Certificate is not valid: %s", err.Error())
 	}
 	return nil
 }
@@ -161,7 +163,7 @@ func validateCertificateUsingCA(cert *x509.Certificate, signerCACert *x509.Certi
 	certIssuer := cert.Issuer.String()
 	signerSubject := signerCACert.Subject.String()
 	if certIssuer != signerSubject {
-		return fmt.Errorf("Certificate issuer %s does not match signer subject %s", certIssuer, signerSubject)
+		return logThenErrorf("Certificate issuer %s does not match signer subject %s", certIssuer, signerSubject)
 	}
 	return nil
 }
@@ -206,7 +208,7 @@ func getHashSHA2(bitsize int) (hash.Hash, error) {
 	case 521:
 		return sha512.New(), nil
 	default:
-		return nil, fmt.Errorf("invalid bitsize. It was [%d]. Expected [224, 256, 384, 512, 521]", bitsize)
+		return nil, logThenErrorf("invalid bitsize. It was [%d]. Expected [224, 256, 384, 512, 521]", bitsize)
 	}
 }
 
@@ -337,7 +339,8 @@ func generateHMAC(data, key []byte) ([]byte, error) {
 	return hmacHash.Sum(nil), nil
 }
 
-func generateConfidentialInteropPayloadAndHash(message []byte, cert string) ([]byte, error) {
+// This is the encryption function corresponding to the ECIES (plus HMAC) scheme
+func generateConfidentialInteropPayloadAndHash_ECIES(message []byte, cert string) ([]byte, error) {
 	// Generate a 16-byte random key for the HMAC
 	hashKey, err := generateSecureRandomKey(16)
 	if err != nil {
@@ -378,4 +381,96 @@ func generateConfidentialInteropPayloadAndHash(message []byte, cert string) ([]b
 		return []byte(""), err
 	}
 	return confidentialPayloadBytes, nil
+}
+
+// This is the encryption function corresponding to the DBE scheme
+func generateDBEPayload(srsVersion uint32, srsBytes, message []byte) ([]byte, error) {
+	srsDpp, err := unmarshalDistPublicParameters(srsBytes)
+	if err != nil {
+		return nil, err
+	}
+	if err = validateDistPublicParametersShape(srsDpp); err != nil {
+		return nil, fmt.Errorf("invalid DBE SRS: %w", err)
+	}
+	// The SRS version is the number of participants whose updates are included in the SRS
+	if srsVersion < 1 || int64(srsVersion) > int64(srsDpp.N) {
+		return nil, fmt.Errorf("invalid DBE SRS version %d: must be in [1, %d]", srsVersion, srsDpp.N)
+	}
+
+	// TODO: allow a custom subset of org indices later; for now, just assume static [1, 2, .... , srsVersion]
+	targets := make([]int, srsVersion)
+	targetsForPassing := make([]int32, srsVersion)
+	for i := 1; i <= int(srsVersion); i++ {
+		targets[i - 1] = i
+		targetsForPassing[i - 1] = int32(i)
+	}
+
+	publicKey, publicParams, err := GetPublicKeyAndParamsFromDistPublicParams(srsDpp)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Printf("Calling ENCRYPT: publicParams.N: %d, srsVersion: %d, srsDpp.N: %d\n", publicParams.N, srsVersion, srsDpp.N)
+	ciphertext, err := Encrypt(message, targets, publicKey, publicParams)
+	if err != nil {
+		return nil, err
+	}
+	dbeCiphertext := &common.DBEConfidentialPayload{EncryptedPayload: ciphertext, Targets: targetsForPassing}
+	dbeCiphertextBytes, err := protoV2.Marshal(dbeCiphertext)
+	if err != nil {
+		return nil, err
+	}
+	return dbeCiphertextBytes, nil
+}
+
+// This is the decryption function corresponding to the DBE scheme
+func decryptDBEPayload(srsVersion, decrypterIndex int, ciphertext, srsBytes []byte, secret *math.Zr) ([]byte, error) {
+	// Unmarshal ciphertext and get the ciphertext and targets array
+	var dbeCiphertext common.DBEConfidentialPayload
+	err := protoV2.Unmarshal(ciphertext, &dbeCiphertext)
+	if err != nil {
+		return nil, err
+	}
+	// Validate all inputs before any array indexing
+	dpp, err := unmarshalDistPublicParameters(srsBytes)
+	if err != nil {
+		return nil, err
+	}
+	if err = validateDistPublicParametersShape(dpp); err != nil {
+		return nil, fmt.Errorf("invalid DBE SRS: %w", err)
+	}
+	if secret == nil {
+		return nil, errors.New("DBE secret is nil")
+	}
+	if srsVersion < 1 || srsVersion > dpp.N {
+		return nil, fmt.Errorf("invalid DBE SRS version %d: must be in [1, %d]", srsVersion, dpp.N)
+	}
+	// An org whose update is not included in the SRS (i.e., index > SRS version) cannot decrypt
+	if decrypterIndex < 1 || decrypterIndex > srsVersion {
+		return nil, fmt.Errorf("local DBE index %d is invalid for SRS version %d: must be in [1, %d]", decrypterIndex, srsVersion, srsVersion)
+	}
+	if len(dbeCiphertext.Targets) == 0 {
+		return nil, errors.New("DBE ciphertext has no targets")
+	}
+	isTarget := false
+	targetsForPassing := make([]int, len(dbeCiphertext.Targets))
+	for i := 0; i < len(dbeCiphertext.Targets); i++ {
+		targetsForPassing[i] = int(dbeCiphertext.Targets[i])
+		if targetsForPassing[i] == decrypterIndex {
+			isTarget = true
+		}
+	}
+	if !isTarget {
+		return nil, fmt.Errorf("this org (DBE index %d) is not among the DBE ciphertext targets %v", decrypterIndex, targetsForPassing)
+	}
+
+	// Get DecryptionKey
+	decryptionKey := DistKeyGen(dpp, decrypterIndex, secret)
+	// Call Decrypt(...)
+	_, publicParams, err := GetPublicKeyAndParamsFromDistPublicParams(dpp)
+	if err != nil {
+		return nil, err
+	}
+	// 'Decrypt' validates the range of each target
+	plaintext, err := Decrypt(dbeCiphertext.EncryptedPayload, decryptionKey, targetsForPassing, decrypterIndex, publicParams)
+	return plaintext, err
 }

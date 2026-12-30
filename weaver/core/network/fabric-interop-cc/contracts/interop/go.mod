@@ -3,12 +3,14 @@ module github.com/hyperledger-cacti/cacti/weaver/core/network/fabric-interop-cc/
 go 1.26
 
 require (
+	github.com/IBM/mathlib v0.0.2
 	github.com/ethereum/go-ethereum v1.17.5
 	github.com/golang/protobuf v1.5.4
 	github.com/hyperledger-cacti/cacti/weaver/core/network/fabric-interop-cc/libs/testutils v0.0.0-20260820100610-dd06c2f6b968
 	github.com/hyperledger/fabric-chaincode-go v0.0.0-20230731094759-d626e9ab09b9
 	github.com/hyperledger/fabric-contract-api-go v1.2.2
 	github.com/hyperledger/fabric-protos-go v0.3.7
+	github.com/pkg/errors v0.9.1
 	github.com/sirupsen/logrus v1.9.4
 	github.com/stretchr/testify v1.12.0
 	golang.org/x/crypto v0.54.0
@@ -17,6 +19,9 @@ require (
 
 require (
 	github.com/ProjectZKM/Ziren/crates/go-runtime/zkvm_runtime v0.0.0-20251001021608-1fe7b43fc4d6 // indirect
+	github.com/bits-and-blooms/bitset v1.20.0 // indirect
+	github.com/consensys/gnark-crypto v0.18.1 // indirect
+	github.com/hyperledger/fabric-amcl v0.0.0-20210603140002-2670f91851c8 // indirect
 	golang.org/x/mod v0.37.0 // indirect
 )
 

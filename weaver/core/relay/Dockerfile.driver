@@ -47,7 +47,7 @@ RUN cd /opt/relay && RUSTFLAGS="-Clinker=musl-gcc -Crelocation-model=static" car
 
 FROM busybox AS driver
 
-LABEL COMPONENT=i"driver server"
+LABEL COMPONENT="driver server"
 LABEL SOLUTION=dlt-interop
 
 RUN addgroup -g 1000 relay

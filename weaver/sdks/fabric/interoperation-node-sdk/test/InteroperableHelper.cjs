@@ -31,6 +31,7 @@ const {
   getSignatoryNodeFromCertificate,
   invokeHandler,
   interopFlow,
+  getResponseDataFromView,
 } = require("../src/InteroperableHelper");
 const {
   deserializeRemoteProposalResponseBase64,
@@ -38,6 +39,102 @@ const {
 } = require("../src/decoders");
 import { Relay } from "../src/Relay";
 import statePb from "@hyperledger-cacti/cacti-weaver-protos-js/common/state_pb";
+import cryptoPb from "@hyperledger-cacti/cacti-weaver-protos-js/common/crypto_pb";
+import interopPayloadPb from "@hyperledger-cacti/cacti-weaver-protos-js/common/interop_payload_pb";
+import fabricViewPb from "@hyperledger-cacti/cacti-weaver-protos-js/fabric/view_data_pb";
+import proposalPb from "@hyperledger-cacti/cacti-weaver-protos-js/peer/proposal_pb";
+import proposalResponsePb from "@hyperledger-cacti/cacti-weaver-protos-js/peer/proposal_response_pb";
+
+// DBE test artifacts in 'test/data/dbe_view.json', copied from the interop chaincode's test fixture
+// 'core/network/fabric-interop-cc/contracts/interop/test_data/fabric_viewdata_dbe_2_orgs.json'
+// (from an end-to-end data sharing run with DBE between two 2-org networks):
+// - 'view64': a base64 DBE-encrypted view ('confidential_view64' in the fixture)
+// - 'address': the address of that view
+// - 'dbePublicParams64': the base64 DBE key (SRS and version) returned by the interop chaincode's
+//   'GetDbeUpdatePublicParams' function in the requesting network ('dbe_public_params64' in the fixture)
+// If the file or a field is missing, the tests fall back to the placeholders built below. As the SDK neither
+// decrypts DBE payloads nor interprets the DBE key, the placeholders exercise the same code paths.
+const dbeViewFile = `${__dirname}/data/dbe_view.json`;
+const loadDBEViewJSON = () =>
+  fs.existsSync(dbeViewFile) ? JSON.parse(fs.readFileSync(dbeViewFile).toString()) : {};
+
+// Builds a Fabric view with one proposal response per given interop payload spec
+// ({ address, confidential, mechanism (none if undefined), payload })
+const buildFabricView = (interopPayloadSpecs) => {
+  const fabricView = new fabricViewPb.FabricView();
+  for (const spec of interopPayloadSpecs) {
+    const interopPayload = new interopPayloadPb.InteropPayload();
+    interopPayload.setAddress(spec.address);
+    interopPayload.setConfidential(spec.confidential);
+    interopPayload.setPayload(spec.payload);
+    if (spec.mechanism !== undefined) {
+      const encryptionInfo = new cryptoPb.EncryptionInfo();
+      encryptionInfo.setMechanism(spec.mechanism);
+      interopPayload.setEncryptioninfo(encryptionInfo);
+    }
+    const response = new proposalResponsePb.Response();
+    response.setStatus(200);
+    response.setPayload(interopPayload.serializeBinary());
+    const chaincodeAction = new proposalPb.ChaincodeAction();
+    chaincodeAction.setResponse(response);
+    const proposalResponsePayload = new proposalResponsePb.ProposalResponsePayload();
+    proposalResponsePayload.setExtension$(chaincodeAction.serializeBinary());
+    const endorsedProposalResponse = new fabricViewPb.FabricView.EndorsedProposalResponse();
+    endorsedProposalResponse.setPayload(proposalResponsePayload);
+    fabricView.addEndorsedProposalResponses(endorsedProposalResponse);
+  }
+  const meta = new statePb.Meta();
+  meta.setProtocol(statePb.Meta.Protocol.FABRIC);
+  meta.setProofType("Notarization");
+  meta.setSerializationFormat("STRING");
+  const view = new statePb.View();
+  view.setMeta(meta);
+  view.setData(fabricView.serializeBinary());
+  return view;
+};
+
+// A placeholder DBE ciphertext (a real one can only be decrypted by the requesting network's peers anyway)
+const placeholderDBEPayload = () => {
+  const dbePayload = new interopPayloadPb.DBEConfidentialPayload();
+  dbePayload.setEncryptedPayload(Buffer.from("placeholder-dbe-ciphertext"));
+  dbePayload.setTargetsList([1, 2]);
+  return dbePayload.serializeBinary();
+};
+
+// Base64 DBE key (SRS and version), as returned by the interop chaincode's 'GetDbeUpdatePublicParams'
+const loadDBEPublicParamsB64 = () => {
+  const { dbePublicParams64 } = loadDBEViewJSON();
+  if (dbePublicParams64) {
+    return dbePublicParams64;
+  }
+  // Placeholder if 'dbePublicParams64' is missing from 'test/data/dbe_view.json'
+  const dbeKey = new cryptoPb.DBEKey();
+  dbeKey.setSrs(Buffer.from("placeholder-srs"));
+  dbeKey.setVersion(2);
+  return Buffer.from(dbeKey.serializeBinary()).toString("base64");
+};
+
+// A DBE-encrypted view with its address
+const loadDBEView = () => {
+  const dbeViewJSON = loadDBEViewJSON();
+  if (dbeViewJSON.view64) {
+    return {
+      view: statePb.View.deserializeBinary(
+        Buffer.from(dbeViewJSON.view64, "base64"),
+      ),
+      address: dbeViewJSON.address,
+    };
+  }
+  // Placeholder if 'view64' is missing from 'test/data/dbe_view.json'
+  const address = "localhost:9083/network2/mychannel:simplestate:Read:Arcturus";
+  const dbeSpec = {
+    address,
+    confidential: true,
+    mechanism: cryptoPb.EncryptionMechanism.DBE,
+    payload: placeholderDBEPayload(),
+  };
+  return { view: buildFabricView([dbeSpec, dbeSpec]), address };
+};
 
 describe("InteroperableHelper", () => {
   const mspId = "mspId";
@@ -469,6 +566,47 @@ describe("InteroperableHelper", () => {
     });
   });
 
+  describe("get response data from DBE-encrypted view", () => {
+    const address = "localhost:9083/network2/mychannel:simplestate:Read:Arcturus";
+    const dbeSpec = (specAddress) => ({
+      address: specAddress,
+      confidential: true,
+      mechanism: cryptoPb.EncryptionMechanism.DBE,
+      payload: placeholderDBEPayload(),
+    });
+
+    it("return view address and flag data as encrypted (it cannot be decrypted by the client)", () => {
+      const dbeView = loadDBEView();
+      const respData = getResponseDataFromView(dbeView.view);
+      expect(respData).to.deep.equal({
+        viewAddress: dbeView.address,
+        data: null,
+        encrypted: true,
+      });
+    });
+
+    it("fail on mismatching view addresses", () => {
+      const view = buildFabricView([dbeSpec(address), dbeSpec(`${address}:2`)]);
+      expect(() => getResponseDataFromView(view)).to.throw(
+        "Proposal response view addresses mismatch",
+      );
+    });
+
+    it("fail on mismatching confidentiality flags", () => {
+      const plaintextSpec = {
+        address,
+        confidential: false,
+        payload: Buffer.from("plaintext"),
+      };
+      expect(() =>
+        getResponseDataFromView(buildFabricView([dbeSpec(address), plaintextSpec])),
+      ).to.throw("Mismatching payload confidentiality flags");
+      expect(() =>
+        getResponseDataFromView(buildFabricView([plaintextSpec, dbeSpec(address)])),
+      ).to.throw("Mismatching payload confidentiality flags");
+    });
+  });
+
   describe("test interopFlow", () => {
     const appId = "simplestate";
     const channel = "mychannel";
@@ -502,6 +640,9 @@ describe("InteroperableHelper", () => {
       Buffer.from(view1.serializeBinary()).toString("base64"),
       Buffer.from(view2.serializeBinary()).toString("base64"),
     ];
+
+    let relayStub;
+    const dbePublicParamsB64 = loadDBEPublicParamsB64();
 
     beforeEach(() => {
       const vpJSON = {
@@ -541,10 +682,14 @@ describe("InteroperableHelper", () => {
       interopccStub2
         .withArgs("VerifyView", views64[1], viewAddresses[1])
         .resolves(true);
+      // Fabric returns transaction results as buffers
+      interopccStub2
+        .withArgs("GetDbeUpdatePublicParams")
+        .resolves(Buffer.from(dbePublicParamsB64));
 
       //Relay Stub response
       // const relayStub = sinon.stub(relaySDK, "ProcessRequest")
-      const relayStub = sinon.stub(Relay.prototype, "ProcessRequest");
+      relayStub = sinon.stub(Relay.prototype, "ProcessRequest");
       relayStub.onCall(1).resolves(relayResponse2);
       relayStub.onCall(2).rejects(new Error("relay error"));
       relayStub.resolves(relayResponse1);
@@ -694,6 +839,110 @@ describe("InteroperableHelper", () => {
       expect(interopResponse.views[0]).to.equal(view1);
       expect(interopResponse.result).to.be.a("boolean");
       expect(interopResponse.result).to.equal(false);
+    });
+
+    const dbeInvokeObject = {
+      channel: channel,
+      ccFunc: appFn,
+      ccArgs: appArgs,
+      contractName: appId,
+    };
+    const dbeRemoteJSONs = [
+      { address: viewAddresses[0], Sign: true },
+      { address: viewAddresses[1], Sign: true },
+    ];
+    // interopFlow with end-to-end confidentiality using DBE
+    const dbeInteropFlow = async (gateway = null) => {
+      const keyCert = await getKeyAndCertForRemoteRequestbyUserName(
+        wallet,
+        userName,
+      );
+      return interopFlow(
+        interopcc,
+        "network-id",
+        dbeInvokeObject,
+        "org",
+        localRelayEndpoint,
+        argsIndices,
+        dbeRemoteJSONs,
+        keyCert,
+        [],
+        false,
+        false,
+        [],
+        true,
+        gateway,
+        cryptoPb.EncryptionMechanism.DBE,
+      );
+    };
+
+    it("successful data sharing query with DBE encryption", async () => {
+      const interopResponse = await dbeInteropFlow();
+
+      // The DBE key on the ledger is sent with each query, in the base64 form expected by the source network
+      expect(
+        interopcc.evaluateTransaction.calledWith("GetDbeUpdatePublicParams"),
+      ).to.equal(true);
+      expect(relayStub.callCount).to.equal(2);
+      for (const call of relayStub.getCalls()) {
+        const [, , , , , , , confidential, mechanism, key] = call.args;
+        expect(confidential).to.equal(true);
+        expect(mechanism).to.equal(cryptoPb.EncryptionMechanism.DBE);
+        expect(key).to.equal(dbePublicParamsB64);
+      }
+      // The views are not decrypted by the client: no view contents are submitted (stub resolves true only for these)
+      expect(interopResponse.views[0]).to.equal(view1);
+      expect(interopResponse.views[1]).to.equal(view2);
+      expect(interopResponse.result).to.equal(true);
+    });
+
+    it("fail data sharing query with DBE encryption: no DBE key on ledger", async () => {
+      interopcc.evaluateTransaction
+        .withArgs("GetDbeUpdatePublicParams")
+        .resolves(Buffer.from(""));
+      await expect(dbeInteropFlow()).to.be.rejectedWith(
+        "No DBE Key found on ledger",
+      );
+      expect(relayStub.callCount).to.equal(0);
+    });
+
+    it("fail data sharing query with DBE encryption: DBE key lookup error", async () => {
+      interopcc.evaluateTransaction
+        .withArgs("GetDbeUpdatePublicParams")
+        .rejects(new Error("ledger error"));
+      await expect(dbeInteropFlow()).to.be.rejectedWith(
+        "Error evaluating transaction GetDbeUpdatePublicParams",
+      );
+      expect(relayStub.callCount).to.equal(0);
+    });
+
+    it("gateway (used to add the application chaincode's endorsement policy) keeps its position in the arguments", async () => {
+      // As passed by callers predating the 'encryptionMechanism' argument (e.g., cacti-plugin-copm-fabric)
+      const gateway = {
+        getNetwork: sinon.stub().resolves(sinon.createStubInstance(NetworkImpl)),
+      };
+      const keyCert = await getKeyAndCertForRemoteRequestbyUserName(
+        wallet,
+        userName,
+      );
+      const interopResponse = await interopFlow(
+        interopcc,
+        "network-id",
+        dbeInvokeObject,
+        "org",
+        localRelayEndpoint,
+        argsIndices,
+        dbeRemoteJSONs,
+        keyCert,
+        [],
+        false,
+        false,
+        [],
+        false,
+        gateway,
+      );
+      expect(gateway.getNetwork.calledOnceWith(channel)).to.equal(true);
+      expect(interopResponse.result).to.equal(true);
     });
   });
 });

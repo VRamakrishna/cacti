@@ -8,6 +8,10 @@ build-local: clean
 	yarn install
 	yarn run build
 
+.PHONY: test
+test:
+	yarn run test
+
 .PHONE: publish
 publish: .npmrc
 	npm publish --no-workspaces

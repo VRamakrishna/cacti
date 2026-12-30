@@ -20,6 +20,7 @@ import statePb from "@hyperledger-cacti/cacti-weaver-protos-js/common/state_pb";
 import ackPb from "@hyperledger-cacti/cacti-weaver-protos-js/common/ack_pb";
 import networksGrpcPb from "@hyperledger-cacti/cacti-weaver-protos-js/networks/networks_grpc_pb";
 import networksPb from "@hyperledger-cacti/cacti-weaver-protos-js/networks/networks_pb";
+import cryptoPb from "@hyperledger-cacti/cacti-weaver-protos-js/common/crypto_pb";
 
 const { expect } = chai;
 chai.use(sinonChai);
@@ -121,6 +122,8 @@ describe("Relay", () => {
   });
 
   describe("#successful relay api calls", () => {
+    // The last query received by the relay server
+    let lastQuery;
     const localRelayEndpoint = "localhost:19080";
     const relay = new Relay(localRelayEndpoint);
     // Sample Request Id
@@ -159,7 +162,8 @@ describe("Relay", () => {
           relayResponse.requestId = call.request.requestId;
           callback(null, relayResponse);
         },
-        requestState: (_, callback) => {
+        requestState: (call, callback) => {
+          lastQuery = call.request;
           callback(null, ack);
         },
       });
@@ -186,6 +190,83 @@ describe("Relay", () => {
       expect(res.getView().getData_asB64()).to.equal(view.getData_asB64());
       expect(JSON.stringify(res.getView().getMeta().toObject())).to.equal(
         JSON.stringify(view.getMeta().toObject()),
+      );
+    });
+
+    // Numeric encryption mechanism in a query received by the relay server (proto3 omits the default value, ECIES)
+    const receivedMechanism = (query) => {
+      const mechanism = query.encryptionInfo.mechanism;
+      if (mechanism === undefined || mechanism === null) {
+        return cryptoPb.EncryptionMechanism.ECIES;
+      }
+      return typeof mechanism === "string"
+        ? cryptoPb.EncryptionMechanism[mechanism]
+        : mechanism;
+    };
+
+    it("send non-confidential request without encryption info", async () => {
+      await relay.SendRequest("", "", "", "", "", "", "", false);
+      // proto3 omits default values, so 'confidential: false' arrives unset
+      expect(lastQuery.confidential || false).to.equal(false);
+      expect(lastQuery.encryptionInfo == null).to.equal(true);
+    });
+
+    it("send confidential request with ECIES encryption by default", async () => {
+      await relay.SendRequest("", "", "", "", "", "", "", true);
+      expect(lastQuery.confidential).to.equal(true);
+      expect(receivedMechanism(lastQuery)).to.equal(
+        cryptoPb.EncryptionMechanism.ECIES,
+      );
+    });
+
+    // The source network's interop chaincode base64-decodes the DBE key, so it must be sent in its base64 form
+    const dbeKeyB64 = Buffer.from("serialized-dbe-key").toString("base64");
+    for (const [keyType, key] of [
+      ["string", dbeKeyB64],
+      ["buffer", Buffer.from(dbeKeyB64)],
+    ]) {
+      it(`send confidential request with DBE encryption and key (as ${keyType})`, async () => {
+        await relay.SendRequest(
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          true,
+          cryptoPb.EncryptionMechanism.DBE,
+          key,
+        );
+        expect(lastQuery.confidential).to.equal(true);
+        expect(receivedMechanism(lastQuery)).to.equal(
+          cryptoPb.EncryptionMechanism.DBE,
+        );
+        expect(Buffer.from(lastQuery.encryptionInfo.key).toString()).to.equal(
+          dbeKeyB64,
+        );
+      });
+    }
+
+    it("process confidential request with DBE encryption and key", async () => {
+      const res = await relay.ProcessRequest(
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        true,
+        cryptoPb.EncryptionMechanism.DBE,
+        dbeKeyB64,
+      );
+      expect(res.getRequestId()).to.equal(requestId);
+      expect(receivedMechanism(lastQuery)).to.equal(
+        cryptoPb.EncryptionMechanism.DBE,
+      );
+      expect(Buffer.from(lastQuery.encryptionInfo.key).toString()).to.equal(
+        dbeKeyB64,
       );
     });
 

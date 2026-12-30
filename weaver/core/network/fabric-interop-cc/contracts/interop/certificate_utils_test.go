@@ -18,10 +18,13 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io/ioutil"
 	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -29,6 +32,10 @@ import (
 	"github.com/ethereum/go-ethereum/crypto/ecies"
 	"github.com/golang/protobuf/proto"
 	"github.com/hyperledger-cacti/cacti/weaver/common/protos-go/v3/common"
+	wtest "github.com/hyperledger-cacti/cacti/weaver/core/network/fabric-interop-cc/libs/testutils"
+	"github.com/hyperledger-cacti/cacti/weaver/core/network/fabric-interop-cc/libs/testutils/mocks"
+	math "github.com/IBM/mathlib"
+	"github.com/sirupsen/logrus"
 )
 
 func TestVerifyCertificateChain(t *testing.T) {
@@ -215,7 +222,7 @@ func TestConfidentialInteropPayload(t *testing.T) {
 
 	// Generate confidential view with random data
 	viewContents := []byte("random-message")
-	confBytes, err := generateConfidentialInteropPayloadAndHash(viewContents, string(certBytes))
+	confBytes, err := generateConfidentialInteropPayloadAndHash_ECIES(viewContents, string(certBytes))
 	require.NoError(t, err)
 
 	// Parse result
@@ -243,6 +250,310 @@ func TestConfidentialInteropPayload(t *testing.T) {
 	mac.Write(confPayloadContents.Payload)
 	fmac := mac.Sum(nil)
 	require.Equal(t, confPayload.Hash, fmac)
+}
+
+// dbeTestSetup runs the full DBE parameter setup protocol (Init and VerifyInit, followed by an
+// Update and VerifyUpdate by each participant in turn) for 'numOrgs' participants.
+// It returns the participants' secrets and the SRS after each update, where srsAfter[v-1]
+// is the SRS at version v (i.e., including the updates of participants 1, ..., v).
+func dbeTestSetup(t *testing.T, numOrgs int) ([]*math.Zr, []*DistPublicParameters) {
+	dbeParams := &DistPublicParameters{}
+	initRequest, err := dbeParams.Init(0, numOrgs, []byte("some-seed"))
+	require.NoError(t, err)
+	dbeParams, err = VerifyInit(initRequest)
+	require.NoError(t, err)
+
+	curve := math.Curves[dbeParams.CurveID]
+	rand, err := curve.Rand()
+	require.NoError(t, err)
+	secrets := make([]*math.Zr, numOrgs)
+	srsAfter := make([]*DistPublicParameters, numOrgs)
+	for i := 0; i < numOrgs; i++ {
+		secrets[i] = curve.NewRandomZr(rand)
+		updateRequest, err := dbeParams.Update(i + 1, secrets[i])
+		require.NoError(t, err)
+		require.NotPanics(t, func() { dbeParams, err = VerifyUpdate(dbeParams, updateRequest) })
+		require.NoError(t, err)
+		srsAfter[i] = dbeParams
+	}
+	return secrets, srsAfter
+}
+
+// requireDBEError asserts that 'f' returns an error containing 'errSubstring' instead of panicking
+func requireDBEError(t *testing.T, errSubstring string, f func() ([]byte, error)) {
+	t.Helper()
+	var out []byte
+	var err error
+	require.NotPanics(t, func() { out, err = f() })
+	require.ErrorContains(t, err, errSubstring)
+	require.Nil(t, out)
+}
+
+func TestDBEConfidentialInteropPayload(t *testing.T) {
+	for _, numOrgs := range []int{1, 2, 3, 5} {
+		t.Run(fmt.Sprintf("%d_orgs", numOrgs), func(t *testing.T) {
+			secrets, srsAfter := dbeTestSetup(t, numOrgs)
+			dbeParamsBytes, err := marshalDistPublicParameters(srsAfter[numOrgs - 1])
+			require.NoError(t, err)
+
+			// Encrypt a message
+			message := []byte("some-message")
+			encryptedMessage, err := generateDBEPayload(uint32(numOrgs), dbeParamsBytes, message)
+			require.NoError(t, err)
+			var dbeCiphertext common.DBEConfidentialPayload
+			require.NoError(t, proto.Unmarshal(encryptedMessage, &dbeCiphertext))
+			require.Len(t, dbeCiphertext.Targets, numOrgs)
+
+			// Decrypt the encrypted message by each party in turn
+			for i := 0; i < numOrgs; i++ {
+				decryptedMessage, err := decryptDBEPayload(numOrgs, i + 1, encryptedMessage, dbeParamsBytes, secrets[i])
+				require.NoError(t, err)
+				require.Equal(t, message, decryptedMessage)
+			}
+
+			// Decryption with a secret other than this party's must return an error
+			curve := math.Curves[srsAfter[0].CurveID]
+			rand, err := curve.Rand()
+			require.NoError(t, err)
+			requireDBEError(t, "message authentication failed", func() ([]byte, error) {
+				return decryptDBEPayload(numOrgs, 1, encryptedMessage, dbeParamsBytes, curve.NewRandomZr(rand))
+			})
+			if numOrgs > 1 {
+				requireDBEError(t, "message authentication failed", func() ([]byte, error) {
+					return decryptDBEPayload(numOrgs, 1, encryptedMessage, dbeParamsBytes, secrets[1])
+				})
+			}
+		})
+	}
+}
+
+// Before all participants have updated the SRS, only those whose updates are included can decrypt
+func TestDBEPartialSRSVersion(t *testing.T) {
+	numOrgs := 3
+	secrets, srsAfter := dbeTestSetup(t, numOrgs)
+	srsVersion := 1
+	srsBytes, err := marshalDistPublicParameters(srsAfter[srsVersion - 1])
+	require.NoError(t, err)
+
+	message := []byte("some-message")
+	encryptedMessage, err := generateDBEPayload(uint32(srsVersion), srsBytes, message)
+	require.NoError(t, err)
+
+	decryptedMessage, err := decryptDBEPayload(srsVersion, 1, encryptedMessage, srsBytes, secrets[0])
+	require.NoError(t, err)
+	require.Equal(t, message, decryptedMessage)
+
+	requireDBEError(t, "local DBE index 2 is invalid for SRS version 1", func() ([]byte, error) {
+		return decryptDBEPayload(srsVersion, 2, encryptedMessage, srsBytes, secrets[1])
+	})
+}
+
+func TestDBEVerifyInitInvalidRequests(t *testing.T) {
+	dbeParams := &DistPublicParameters{}
+	initRequest, err := dbeParams.Init(0, 1, []byte("some-seed"))
+	require.NoError(t, err)
+
+	verifyInit := func(initRequest *InitRequest) error {
+		var err error
+		require.NotPanics(t, func() { _, err = VerifyInit(initRequest) })
+		return err
+	}
+	require.ErrorContains(t, verifyInit(nil), "bad init request")
+	truncated := *initRequest
+	truncatedParams := *initRequest.InitDistPublicParameters
+	truncatedParams.H = truncatedParams.H[:1]
+	truncated.InitDistPublicParameters = &truncatedParams
+	require.ErrorContains(t, verifyInit(&truncated), "do not match N = 1")
+	emptyParams := DistPublicParameters{N: 1}
+	truncated.InitDistPublicParameters = &emptyParams
+	require.ErrorContains(t, verifyInit(&truncated), "do not match N = 1")
+	badCurve := *initRequest.InitDistPublicParameters
+	badCurve.CurveID = len(math.Curves)
+	truncated.InitDistPublicParameters = &badCurve
+	require.ErrorContains(t, verifyInit(&truncated), "unknown curve ID")
+}
+
+func TestDBEVerifyUpdateInvalidRequests(t *testing.T) {
+	for _, numOrgs := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d_orgs", numOrgs), func(t *testing.T) {
+			dbeParams := &DistPublicParameters{}
+			initRequest, err := dbeParams.Init(0, numOrgs, []byte("some-seed"))
+			require.NoError(t, err)
+			oldParams := initRequest.InitDistPublicParameters
+			curve := math.Curves[oldParams.CurveID]
+			rand, err := curve.Rand()
+			require.NoError(t, err)
+			updateRequest, err := oldParams.Update(1, curve.NewRandomZr(rand))
+			require.NoError(t, err)
+
+			verifyUpdate := func(old *DistPublicParameters, updateRequest *UpdateRequest) error {
+				var err error
+				require.NotPanics(t, func() { _, err = VerifyUpdate(old, updateRequest) })
+				return err
+			}
+			require.NoError(t, verifyUpdate(oldParams, updateRequest))
+
+			require.ErrorContains(t, verifyUpdate(oldParams, nil), "bad update request")
+			require.ErrorContains(t, verifyUpdate(nil, updateRequest), "bad update request")
+
+			noProof := *updateRequest
+			noProof.Proof = nil
+			require.ErrorContains(t, verifyUpdate(oldParams, &noProof), "bad update request")
+
+			for _, index := range []int{0, numOrgs + 1} {
+				badIndex := *updateRequest
+				badIndex.Index = index
+				require.ErrorContains(t, verifyUpdate(oldParams, &badIndex), fmt.Sprintf("index %d is not in [1, %d]", index, numOrgs))
+			}
+
+			truncatedParams := *updateRequest.NewDistPublicParameters
+			truncatedParams.P = truncatedParams.P[:len(truncatedParams.P) - 1]
+			truncated := *updateRequest
+			truncated.NewDistPublicParameters = &truncatedParams
+			require.ErrorContains(t, verifyUpdate(oldParams, &truncated), "bad update request")
+
+			// An update that does not match the proof of knowledge of the secret
+			tamperedParams := *updateRequest.NewDistPublicParameters
+			tamperedParams.P = append([]*math.G1{}, tamperedParams.P...)
+			tamperedParams.P[1] = tamperedParams.P[1].Mul(curve.NewRandomZr(rand))
+			tampered := *updateRequest
+			tampered.NewDistPublicParameters = &tamperedParams
+			require.ErrorContains(t, verifyUpdate(oldParams, &tampered), "invalid ZK proof")
+		})
+	}
+}
+
+func TestGenerateDBEPayloadInvalidInputs(t *testing.T) {
+	numOrgs := 2
+	_, srsAfter := dbeTestSetup(t, numOrgs)
+	srsBytes, err := marshalDistPublicParameters(srsAfter[numOrgs - 1])
+	require.NoError(t, err)
+	message := []byte("some-message")
+
+	for _, srsVersion := range []uint32{0, uint32(numOrgs + 1)} {
+		requireDBEError(t, fmt.Sprintf("invalid DBE SRS version %d", srsVersion), func() ([]byte, error) {
+			return generateDBEPayload(srsVersion, srsBytes, message)
+		})
+	}
+	requireDBEError(t, "invalid DBE SRS", func() ([]byte, error) {
+		return generateDBEPayload(1, []byte("{}"), message)
+	})
+	requireDBEError(t, "unexpected end of JSON input", func() ([]byte, error) {
+		return generateDBEPayload(1, []byte{}, message)
+	})
+}
+
+func TestDecryptDBEPayloadInvalidInputs(t *testing.T) {
+	for _, numOrgs := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d_orgs", numOrgs), func(t *testing.T) {
+			secrets, srsAfter := dbeTestSetup(t, numOrgs)
+			srsBytes, err := marshalDistPublicParameters(srsAfter[numOrgs - 1])
+			require.NoError(t, err)
+			encryptedMessage, err := generateDBEPayload(uint32(numOrgs), srsBytes, []byte("some-message"))
+			require.NoError(t, err)
+			var dbeCiphertext common.DBEConfidentialPayload
+			require.NoError(t, proto.Unmarshal(encryptedMessage, &dbeCiphertext))
+
+			// Build a DBE payload with the given targets and serialized ciphertext
+			payload := func(targets []int32, encryptedPayload []byte) []byte {
+				payloadBytes, err := proto.Marshal(&common.DBEConfidentialPayload{EncryptedPayload: encryptedPayload, Targets: targets})
+				require.NoError(t, err)
+				return payloadBytes
+			}
+			decrypt := func(srsVersion, index int, ciphertext, srs []byte, secret *math.Zr) func() ([]byte, error) {
+				return func() ([]byte, error) { return decryptDBEPayload(srsVersion, index, ciphertext, srs, secret) }
+			}
+
+			// Invalid local index (e.g., a missing or stale version file) or SRS version
+			requireDBEError(t, "local DBE index 0 is invalid", decrypt(numOrgs, 0, encryptedMessage, srsBytes, secrets[0]))
+			requireDBEError(t, fmt.Sprintf("local DBE index %d is invalid", numOrgs + 1), decrypt(numOrgs, numOrgs + 1, encryptedMessage, srsBytes, secrets[0]))
+			requireDBEError(t, "invalid DBE SRS version 0", decrypt(0, 1, encryptedMessage, srsBytes, secrets[0]))
+			requireDBEError(t, fmt.Sprintf("invalid DBE SRS version %d", numOrgs + 1), decrypt(numOrgs + 1, 1, encryptedMessage, srsBytes, secrets[0]))
+			requireDBEError(t, "DBE secret is nil", decrypt(numOrgs, 1, encryptedMessage, srsBytes, nil))
+
+			// Invalid SRS
+			requireDBEError(t, "invalid DBE SRS", decrypt(numOrgs, 1, encryptedMessage, []byte("{}"), secrets[0]))
+			requireDBEError(t, "unexpected end of JSON input", decrypt(numOrgs, 1, encryptedMessage, []byte{}, secrets[0]))
+
+			// Invalid targets (supplied by the source network)
+			requireDBEError(t, "has no targets", decrypt(numOrgs, 1, payload(nil, dbeCiphertext.EncryptedPayload), srsBytes, secrets[0]))
+			requireDBEError(t, "is not among the DBE ciphertext targets", decrypt(numOrgs, 1, payload([]int32{int32(numOrgs + 3)}, dbeCiphertext.EncryptedPayload), srsBytes, secrets[0]))
+			for _, badTarget := range []int32{0, -5, int32(numOrgs + 3)} {
+				requireDBEError(t, fmt.Sprintf("DBE target %d is not in [1, %d]", badTarget, numOrgs), decrypt(numOrgs, 1, payload([]int32{1, badTarget}, dbeCiphertext.EncryptedPayload), srsBytes, secrets[0]))
+			}
+
+			// Malformed ciphertext (supplied by the source network)
+			requireDBEError(t, "C0 or C1 is missing", decrypt(numOrgs, 1, payload([]int32{1}, []byte("{}")), srsBytes, secrets[0]))
+			requireDBEError(t, "invalid character", decrypt(numOrgs, 1, payload([]int32{1}, []byte("xx")), srsBytes, secrets[0]))
+			var ciphertext Ciphertext
+			require.NoError(t, json.Unmarshal(dbeCiphertext.EncryptedPayload, &ciphertext))
+			ciphertext.Encryption = []byte{1, 2, 3}
+			shortCiphertext, err := json.Marshal(&ciphertext)
+			require.NoError(t, err)
+			requireDBEError(t, "DBE ciphertext is too short", decrypt(numOrgs, 1, payload([]int32{1}, shortCiphertext), srsBytes, secrets[0]))
+			requireDBEError(t, "cannot parse invalid wire-format data", decrypt(numOrgs, 1, []byte("not-a-payload"), srsBytes, secrets[0]))
+		})
+	}
+}
+
+func TestDecryptWithCachedProduct(t *testing.T) {
+	for _, numOrgs := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d_orgs", numOrgs), func(t *testing.T) {
+			secrets, srsAfter := dbeTestSetup(t, numOrgs)
+			dpp := srsAfter[numOrgs - 1]
+			publicKey, publicParams, err := GetPublicKeyAndParamsFromDistPublicParams(dpp)
+			require.NoError(t, err)
+			targets := make([]int, numOrgs)
+			for i := range targets {
+				targets[i] = i + 1
+			}
+			message := []byte("some-message")
+			ciphertext, err := Encrypt(message, targets, publicKey, publicParams)
+			require.NoError(t, err)
+
+			for index := 1; index <= numOrgs; index++ {
+				decryptionKey := DistKeyGen(dpp, index, secrets[index - 1])
+				decryptedMessage, err := DecryptWithCachedProduct(ciphertext, decryptionKey, index, ComputeProduct(targets, index, publicParams), publicParams)
+				require.NoError(t, err)
+				require.Equal(t, message, decryptedMessage)
+			}
+
+			decryptionKey := DistKeyGen(dpp, 1, secrets[0])
+			for _, index := range []int{0, numOrgs + 1} {
+				requireDBEError(t, fmt.Sprintf("DBE decrypter index %d is not in [1, %d]", index, numOrgs), func() ([]byte, error) {
+					return DecryptWithCachedProduct(ciphertext, decryptionKey, index, ComputeProduct(targets, 1, publicParams), publicParams)
+				})
+			}
+			requireDBEError(t, "DBE cached product is nil", func() ([]byte, error) {
+				return DecryptWithCachedProduct(ciphertext, decryptionKey, 1, nil, publicParams)
+			})
+			requireDBEError(t, "C0 or C1 is missing", func() ([]byte, error) {
+				return DecryptWithCachedProduct([]byte("{}"), decryptionKey, 1, ComputeProduct(targets, 1, publicParams), publicParams)
+			})
+		})
+	}
+}
+
+// An UpdateRequest may be generated only after the InitRequest has been validated
+func TestGenerateDbeUpdateValRequiresValidatedInit(t *testing.T) {
+	t.Setenv("CORE_PEER_LOCALMSPID", "Org1MSP")
+	interopcc := SmartContract{}
+	// Ledger reads, in order: (0) UpdateRequest for the entity, (1) the org's UpdateRequest presence,
+	// (2) the InitRequest status, (3) the InitRequest
+	for _, initStatus := range [][]byte{nil, []byte(dbeSRSProposed)} {
+		ctx, chaincodeStub := wtest.PrepMockStub()
+		chaincodeStub.GetStateReturnsOnCall(2, initStatus, nil)
+		err := interopcc.GenerateDbeUpdateVal(ctx, 1)
+		require.EqualError(t, err, "Invalid transaction. InitRequest not validated yet.")
+	}
+
+	// With a validated InitRequest, the check passes and the InitRequest is looked up next
+	// (it is absent here, so the call fails before any secret is generated or written)
+	ctx, chaincodeStub := wtest.PrepMockStub()
+	chaincodeStub.GetStateReturnsOnCall(2, []byte(dbeSRSValidated), nil)
+	err := interopcc.GenerateDbeUpdateVal(ctx, 1)
+	require.EqualError(t, err, "Invalid transaction. InitRequest not recorded yet.")
+	require.Equal(t, 4, chaincodeStub.GetStateCallCount())
 }
 
 func generateCertFromTemplate(template x509.Certificate, keyType string) ([]byte, error) {
@@ -352,4 +663,144 @@ func decryptDataWithPrivKey(privKeyECDSA *ecdsa.PrivateKey, data []byte) ([]byte
 
 	// Decrypt response and match
 	return privKey.Decrypt(data, nil, nil)
+}
+
+// randomDBESecretBytes returns a fresh serialized DBE secret
+func randomDBESecretBytes(t *testing.T) []byte {
+	curve := math.Curves[0]
+	rand, err := curve.Rand()
+	require.NoError(t, err)
+	secretBytes, err := marshalDBESecret(curve.NewRandomZr(rand))
+	require.NoError(t, err)
+	return secretBytes
+}
+
+// dbeSecretContext returns a transaction context for the given channel, with the DBE secret directory set to 'secretDir'
+func dbeSecretContext(t *testing.T, secretDir string, channelID string) *mocks.TransactionContext {
+	t.Setenv(dbeSecretDirEnvVar, secretDir)
+	ctx, chaincodeStub := wtest.PrepMockStub()
+	chaincodeStub.GetChannelIDReturns(channelID)
+	return ctx
+}
+
+// requireSecretRetrieved asserts that GetSecretKey returns the secret serialized as 'secretBytes'
+func requireSecretRetrieved(t *testing.T, ctx *mocks.TransactionContext, secretBytes []byte) {
+	t.Helper()
+	secret, err := GetSecretKey(ctx)
+	require.NoError(t, err)
+	retrievedBytes, err := marshalDBESecret(secret)
+	require.NoError(t, err)
+	require.Equal(t, secretBytes, retrievedBytes)
+}
+
+// The DBE secret must never appear in logs or in errors (which are also returned to clients)
+func TestDBESecretNotLeaked(t *testing.T) {
+	secretBytes := randomDBESecretBytes(t)
+
+	var logs bytes.Buffer
+	oldOutput := logrus.StandardLogger().Out
+	logrus.SetOutput(&logs)
+	t.Cleanup(func() { logrus.SetOutput(oldOutput) })
+
+	// Failure to record the secret (the directory does not exist)
+	dbeSecretContext(t, filepath.Join(t.TempDir(), "missing-dir"), "mychannel")
+	err := recordSecretInFile("mychannel", secretBytes)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), string(secretBytes))
+	require.Contains(t, err.Error(), "<hidden>")
+
+	// Successful recording and retrieval of the secret
+	ctx := dbeSecretContext(t, t.TempDir(), "mychannel")
+	require.NoError(t, recordSecretInFile("mychannel", secretBytes))
+	requireSecretRetrieved(t, ctx, secretBytes)
+
+	require.NotContains(t, logs.String(), string(secretBytes))
+	require.Contains(t, logs.String(), "<hidden>")
+}
+
+// The secret is stored in the directory named by DBE_SECRET_DIR (meant to be a persistent volume)
+func TestDBESecretDirFromEnv(t *testing.T) {
+	secretDir := t.TempDir()
+	secretBytes := randomDBESecretBytes(t)
+	ctx := dbeSecretContext(t, secretDir, "mychannel")
+	require.NoError(t, recordSecretInFile("mychannel", secretBytes))
+
+	storedBytes, err := os.ReadFile(filepath.Join(secretDir, "secret_mychannel.dbe"))
+	require.NoError(t, err)
+	require.Equal(t, secretBytes, storedBytes)
+	requireSecretRetrieved(t, ctx, secretBytes)
+}
+
+// The secret file is readable and writable only by its owner, even if it replaces a file with looser permissions
+func TestDBESecretFilePermissions(t *testing.T) {
+	secretDir := t.TempDir()
+	secretFileName := filepath.Join(secretDir, "secret_mychannel.dbe")
+	dbeSecretContext(t, secretDir, "mychannel")
+
+	require.NoError(t, recordSecretInFile("mychannel", randomDBESecretBytes(t)))
+	info, err := os.Stat(secretFileName)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+
+	require.NoError(t, os.Chmod(secretFileName, 0644))
+	require.NoError(t, recordSecretInFile("mychannel", randomDBESecretBytes(t)))
+	info, err = os.Stat(secretFileName)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+}
+
+// The secret file is replaced as a whole (write to a temporary file, then rename), never rewritten in place, and no
+// temporary files are left behind
+func TestDBESecretFileReplacedAtomically(t *testing.T) {
+	secretDir := t.TempDir()
+	secretFileName := filepath.Join(secretDir, "secret_mychannel.dbe")
+	ctx := dbeSecretContext(t, secretDir, "mychannel")
+	oldSecretBytes := randomDBESecretBytes(t)
+	require.NoError(t, recordSecretInFile("mychannel", oldSecretBytes))
+
+	// A hard link to the old file still sees the old secret only if the new secret went to a new file
+	oldFileLink := filepath.Join(t.TempDir(), "old-secret-link")
+	require.NoError(t, os.Link(secretFileName, oldFileLink))
+	newSecretBytes := randomDBESecretBytes(t)
+	require.NoError(t, recordSecretInFile("mychannel", newSecretBytes))
+	linkedBytes, err := os.ReadFile(oldFileLink)
+	require.NoError(t, err)
+	require.Equal(t, oldSecretBytes, linkedBytes)
+	requireSecretRetrieved(t, ctx, newSecretBytes)
+
+	entries, err := os.ReadDir(secretDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "secret_mychannel.dbe", entries[0].Name())
+}
+
+// Each channel has its own DBE group, so its own secret: recording one must not overwrite another
+func TestDBESecretPerChannel(t *testing.T) {
+	secretDir := t.TempDir()
+	secretBytes1 := randomDBESecretBytes(t)
+	secretBytes2 := randomDBESecretBytes(t)
+	ctx1 := dbeSecretContext(t, secretDir, "channel1")
+	ctx2 := dbeSecretContext(t, secretDir, "channel2")
+	require.NoError(t, recordSecretInFile("channel1", secretBytes1))
+	require.NoError(t, recordSecretInFile("channel2", secretBytes2))
+
+	requireSecretRetrieved(t, ctx1, secretBytes1)
+	requireSecretRetrieved(t, ctx2, secretBytes2)
+
+	_, err := GetSecretKey(dbeSecretContext(t, secretDir, "channel3"))
+	require.ErrorContains(t, err, "Failed to fetch secret from file")
+}
+
+// Channel IDs that are not valid Fabric channel names cannot be used to derive secret file paths
+func TestDBESecretInvalidChannelID(t *testing.T) {
+	secretDir := t.TempDir()
+	for _, channelID := range []string{"", "../mychannel", "my/channel", ".mychannel", "MyChannel"} {
+		ctx := dbeSecretContext(t, secretDir, channelID)
+		require.ErrorContains(t, recordSecretInFile(channelID, randomDBESecretBytes(t)), "Invalid channel ID", channelID)
+		_, err := GetSecretKey(ctx)
+		require.ErrorContains(t, err, "Invalid channel ID", channelID)
+	}
+	entries, err := os.ReadDir(secretDir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
 }

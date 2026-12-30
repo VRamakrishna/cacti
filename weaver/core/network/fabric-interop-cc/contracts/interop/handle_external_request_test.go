@@ -62,6 +62,7 @@ func TestHandleExternalRequest(t *testing.T) {
 		Nonce:              "nonce",
 		RequestId:          "1234",
 		RequestingOrg:      "Org1MSP",
+		EncryptionInfo:     &common.EncryptionInfo{Mechanism: common.EncryptionMechanism_ECIES, Key: []byte("")},
 	}
 	now := time.Now()
 	threeDays := time.Hour * 24 * 3
@@ -243,7 +244,7 @@ func testHandleExternalRequestECDSAHappyCase(t *testing.T, query *common.Query, 
 		Payload:              []byte("17.12"),
 		Address:              "localhost:9080/network1/mychannel:interop:Read:a",
 		Confidential:         false,
-		RequestorCertificate: query.Certificate,
+		EncryptionInfo:       &common.EncryptionInfo{Mechanism: common.EncryptionMechanism_ECIES, Key: []byte("")},
 		Nonce:                query.Nonce,
 	}
 	interopPayloadBytes, err := protoV2.Marshal(&interopPayload)
@@ -279,7 +280,7 @@ func testHandleExternalRequestECDSAHappyCase(t *testing.T, query *common.Query, 
 	require.NoError(t, err)
 	require.NotEqual(t, interopPayload.Payload, interopPayloadResp.Payload)
 	require.True(t, interopPayloadResp.Confidential)
-	require.Equal(t, interopPayloadResp.RequestorCertificate, validCertificate)
+	require.Equal(t, string(interopPayloadResp.EncryptionInfo.Key), validCertificate)
 	require.Equal(t, interopPayloadResp.Nonce, query.Nonce)
 	var confPayload common.ConfidentialPayload
 	err = protoV2.Unmarshal(interopPayloadResp.Payload, &confPayload)
@@ -295,6 +296,51 @@ func testHandleExternalRequestECDSAHappyCase(t *testing.T, query *common.Query, 
 	mac.Write(confPayloadContents.Payload)
 	fmac := mac.Sum(nil)
 	require.Equal(t, confPayload.Hash, fmac)
+
+	// test the confidential request without EncryptionInfo (older clients): must default to ECIES
+	encryptionInfo := query.EncryptionInfo
+	query.EncryptionInfo = nil
+	queryBytes, err = protoV2.Marshal(query)
+	query.EncryptionInfo = encryptionInfo
+	require.NoError(t, err)
+	b64QueryBytes = base64.StdEncoding.EncodeToString(queryBytes)
+	chaincodeStub.GetStateReturnsOnCall(6, membershipBytes, nil)
+	chaincodeStub.GetStateReturnsOnCall(7, accessControlBytes, nil)
+	interopResponse, err = interopcc.HandleExternalRequest(ctx, b64QueryBytes)
+	require.NoError(t, err)
+	var defaultPayloadResp common.InteropPayload
+	err = protoV2.Unmarshal([]byte(interopResponse), &defaultPayloadResp)
+	require.NoError(t, err)
+	require.True(t, defaultPayloadResp.Confidential)
+	require.NotNil(t, defaultPayloadResp.EncryptionInfo)
+	require.Equal(t, common.EncryptionMechanism_ECIES, defaultPayloadResp.EncryptionInfo.Mechanism)
+	require.Equal(t, validCertificate, string(defaultPayloadResp.EncryptionInfo.Key))
+	var defaultConfPayload common.ConfidentialPayload
+	err = protoV2.Unmarshal(defaultPayloadResp.Payload, &defaultConfPayload)
+	require.NoError(t, err)
+	decConfPayload, err = decryptDataWithPrivKey(validPrivateKey, defaultConfPayload.EncryptedPayload)
+	require.NoError(t, err)
+	var defaultConfPayloadContents common.ConfidentialPayloadContents
+	err = protoV2.Unmarshal(decConfPayload, &defaultConfPayloadContents)
+	require.NoError(t, err)
+	require.Equal(t, interopPayload.Payload, defaultConfPayloadContents.Payload)
+
+	// test that a DBE encryption failure (malformed SRS) is reported to the caller
+	dbeKeyBytes, err := protoV2.Marshal(&common.DBEKey{Srs: []byte("malformed-srs"), Version: 1})
+	require.NoError(t, err)
+	query.EncryptionInfo = &common.EncryptionInfo{
+		Mechanism: common.EncryptionMechanism_DBE,
+		Key:       []byte(base64.StdEncoding.EncodeToString(dbeKeyBytes)),
+	}
+	queryBytes, err = protoV2.Marshal(query)
+	query.EncryptionInfo = encryptionInfo
+	require.NoError(t, err)
+	b64QueryBytes = base64.StdEncoding.EncodeToString(queryBytes)
+	chaincodeStub.GetStateReturnsOnCall(9, membershipBytes, nil)
+	chaincodeStub.GetStateReturnsOnCall(10, accessControlBytes, nil)
+	interopResponse, err = interopcc.HandleExternalRequest(ctx, b64QueryBytes)
+	require.ErrorContains(t, err, "Unable to generate DBE payload")
+	require.Empty(t, interopResponse)
 }
 
 func testHandleEventRequestECDSAHappyCase(t *testing.T, query *common.Query, validCertificate string, validPrivateKey *ecdsa.PrivateKey, signature []byte, pbResp pb.Response, accessControl *common.AccessControlPolicy, membership *common.Membership) {
@@ -317,7 +363,7 @@ func testHandleEventRequestECDSAHappyCase(t *testing.T, query *common.Query, val
 		Payload:              []byte("17.12"),
 		Address:              "localhost:9080/network1/mychannel:interop:Read:a",
 		Confidential:         false,
-		RequestorCertificate: query.Certificate,
+		EncryptionInfo:       &common.EncryptionInfo{Mechanism: common.EncryptionMechanism_ECIES, Key: []byte("")},
 		Nonce:                query.Nonce,
 	}
 	interopPayloadBytes, err := protoV2.Marshal(&interopPayload)
@@ -382,7 +428,7 @@ func testHandleEventRequestECDSAHappyCase(t *testing.T, query *common.Query, val
 	require.NoError(t, err)
 	require.NotEqual(t, interopPayload.Payload, interopPayloadResp.Payload)
 	require.True(t, interopPayloadResp.Confidential)
-	require.Equal(t, interopPayloadResp.RequestorCertificate, validCertificate)
+	require.Equal(t, string(interopPayloadResp.EncryptionInfo.Key), validCertificate)
 	require.Equal(t, interopPayloadResp.Nonce, query.Nonce)
 	var confPayload common.ConfidentialPayload
 	err = protoV2.Unmarshal(interopPayloadResp.Payload, &confPayload)

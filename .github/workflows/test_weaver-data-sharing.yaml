@@ -197,6 +197,8 @@ jobs:
           echo ${GITHUB_WORKSPACE}
           cp config.template.json config.json
           sed -i "s#<PATH-TO-WEAVER>#${GITHUB_WORKSPACE}/weaver#g" config.json
+          ./bin/fabric-cli config set network1 numOrgs 2
+          ./bin/fabric-cli config set network2 numOrgs 2
         working-directory: weaver/samples/fabric/fabric-cli
 
       - name: Setup Fabric CLI ENV
@@ -210,7 +212,7 @@ jobs:
         working-directory: weaver/samples/fabric/fabric-cli
 
       - name: Fabric CLI Configure ALL
-        run: ./bin/fabric-cli configure all network1 network2 --num-orgs=2
+        run: ./bin/fabric-cli configure all network1 network2
         working-directory: weaver/samples/fabric/fabric-cli
 
       - name: Fabric Sync Membership using IIN Agent
@@ -634,6 +636,8 @@ jobs:
           echo ${GITHUB_WORKSPACE}
           cp config.template.json config.json
           sed -i "s#<PATH-TO-WEAVER>#${GITHUB_WORKSPACE}/weaver#g" config.json
+          ./bin/fabric-cli config set network1 numOrgs 2
+          ./bin/fabric-cli config set network2 numOrgs 2
         working-directory: weaver/samples/fabric/fabric-cli
 
       - name: Setup Fabric CLI ENV
@@ -647,7 +651,7 @@ jobs:
         working-directory: weaver/samples/fabric/fabric-cli
 
       - name: Fabric CLI Configure ALL
-        run: ./bin/fabric-cli configure all network1 network2 --num-orgs=2
+        run: ./bin/fabric-cli configure all network1 network2
         working-directory: weaver/samples/fabric/fabric-cli
 
       - name: Fabric Sync Membership using IIN Agent

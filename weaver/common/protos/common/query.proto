@@ -5,6 +5,9 @@
 syntax = "proto3";
 
 package common.query;
+
+import "common/crypto.proto";
+
 option java_package = "org.hyperledger.cacti.weaver.protos.common.query";
 option go_package = "github.com/hyperledger-cacti/cacti/weaver/common/protos-go/v3/common";
 
@@ -20,4 +23,5 @@ message Query {
   string request_id = 8;
   string requesting_org = 9;
   bool confidential = 10;
+  common.crypto.EncryptionInfo encryptionInfo = 11;
 }
